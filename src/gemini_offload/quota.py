@@ -74,6 +74,7 @@ class QuotaManager:
 
     def _load_and_normalize_locked(self) -> dict[str, Any]:
         today_pt = self._current_date_pt()
+        now_ts = self._current_ts()
         path = self.settings.quota_state_path
         state: dict[str, Any] = {}
         if path.is_file():
@@ -89,6 +90,14 @@ class QuotaManager:
         history = state.get("history", [])
         if not isinstance(history, list):
             history = []
+
+        key_registry = state.get("key_registry", {})
+        if not isinstance(key_registry, dict):
+            key_registry = {}
+        try:
+            next_added_seq = max(1, int(state.get("next_added_seq", 1) or 1))
+        except (TypeError, ValueError):
+            next_added_seq = 1
 
         old_date = state.get("date_pt")
         if old_date and old_date != today_pt:
@@ -122,6 +131,8 @@ class QuotaManager:
                 "slots": {},
                 "key_stats": {},
                 "history": history,
+                "key_registry": key_registry,
+                "next_added_seq": next_added_seq,
             }
 
         if not state.get("date_pt"):
@@ -130,53 +141,140 @@ class QuotaManager:
                 "slots": {},
                 "key_stats": {},
                 "history": history,
+                "key_registry": key_registry,
+                "next_added_seq": next_added_seq,
             }
 
         slots = state.setdefault("slots", {})
         key_stats = state.setdefault("key_stats", {})
 
         for key_cfg in self.settings.keys:
-            ks = key_stats.setdefault(
-                key_cfg.key_id,
-                {"last_used_ts": 0.0, "recent_timestamps": [], "invalid_today": False},
-            )
+            if key_cfg.key_hash not in key_registry or not isinstance(key_registry[key_cfg.key_hash], dict):
+                key_registry[key_cfg.key_hash] = {
+                    "added_seq": next_added_seq,
+                    "first_seen_ts": now_ts,
+                }
+                next_added_seq += 1
+        state["key_registry"] = key_registry
+        state["next_added_seq"] = next_added_seq
+
+        existing_ks_by_hash: dict[str, dict[str, Any]] = {}
+        for ks in key_stats.values():
+            if isinstance(ks, dict) and ks.get("key_hash"):
+                existing_ks_by_hash[str(ks["key_hash"])] = dict(ks)
+
+        existing_slots_by_hash_model: dict[tuple[str, str], dict[str, Any]] = {}
+        for slot in slots.values():
+            if isinstance(slot, dict) and slot.get("key_hash") and slot.get("model"):
+                existing_slots_by_hash_model[(str(slot["key_hash"]), str(slot["model"]))] = dict(slot)
+
+        configured_hash_to_kid = {k.key_hash: k.key_id for k in self.settings.keys}
+        for stale_slot_id in [
+            sid
+            for sid, sl in slots.items()
+            if isinstance(sl, dict)
+            and sl.get("key_hash") in configured_hash_to_kid
+            and sl.get("key_id") != configured_hash_to_kid[str(sl["key_hash"])]
+        ]:
+            slots.pop(stale_slot_id, None)
+
+        for key_cfg in self.settings.keys:
+            added_seq = int(key_registry[key_cfg.key_hash].get("added_seq", 0))
+            if key_cfg.key_hash in existing_ks_by_hash:
+                ks = existing_ks_by_hash[key_cfg.key_hash]
+            else:
+                legacy_ks = key_stats.get(key_cfg.key_id)
+                if isinstance(legacy_ks, dict) and not legacy_ks.get("key_hash"):
+                    ks = legacy_ks
+                else:
+                    ks = {"last_used_ts": 0.0, "recent_timestamps": [], "invalid_today": False}
             ks.setdefault("last_used_ts", 0.0)
             ks.setdefault("recent_timestamps", [])
             ks.setdefault("invalid_today", False)
+            ks["key_hash"] = key_cfg.key_hash
+            ks["added_seq"] = added_seq
+            key_stats[key_cfg.key_id] = ks
 
             for tier in ("strong", "lite"):
                 rpd_limit = self.settings.rpd_for_tier(tier)
                 for model in self.settings.models_for_tier(tier):
                     slot_id = f"{key_cfg.key_id}:{model}"
-                    slot = slots.get(slot_id)
-                    if not isinstance(slot, dict):
-                        slots[slot_id] = {
-                            "key_id": key_cfg.key_id,
-                            "model": model,
-                            "tier": tier,
-                            "used": 0,
-                            "rpd_limit": rpd_limit,
-                            "exhausted_today": False,
-                            "cooldown_until": 0.0,
-                            "last_used_ts": 0.0,
-                            "errors_today": 0,
-                            "consecutive_429": 0,
-                            "tokens_in": 0,
-                            "tokens_out": 0,
-                        }
+                    matched = existing_slots_by_hash_model.get((key_cfg.key_hash, model))
+                    if matched is not None:
+                        slot = matched
                     else:
-                        slot["tier"] = tier
-                        slot["rpd_limit"] = rpd_limit
-                        slot.setdefault("used", 0)
-                        slot.setdefault("exhausted_today", False)
-                        slot.setdefault("cooldown_until", 0.0)
-                        slot.setdefault("last_used_ts", 0.0)
-                        slot.setdefault("errors_today", 0)
-                        slot.setdefault("consecutive_429", 0)
-                        slot.setdefault("tokens_in", 0)
-                        slot.setdefault("tokens_out", 0)
+                        existing = slots.get(slot_id)
+                        if isinstance(existing, dict) and not existing.get("key_hash"):
+                            slot = existing
+                        else:
+                            slot = {
+                                "used": 0,
+                                "exhausted_today": False,
+                                "cooldown_until": 0.0,
+                                "last_used_ts": 0.0,
+                                "errors_today": 0,
+                                "consecutive_429": 0,
+                                "tokens_in": 0,
+                                "tokens_out": 0,
+                            }
+                    slot["key_id"] = key_cfg.key_id
+                    slot["key_hash"] = key_cfg.key_hash
+                    slot["model"] = model
+                    slot["tier"] = tier
+                    slot["rpd_limit"] = rpd_limit
+                    slot.setdefault("used", 0)
+                    slot.setdefault("exhausted_today", False)
+                    slot.setdefault("cooldown_until", 0.0)
+                    slot.setdefault("last_used_ts", 0.0)
+                    slot.setdefault("errors_today", 0)
+                    slot.setdefault("consecutive_429", 0)
+                    slot.setdefault("tokens_in", 0)
+                    slot.setdefault("tokens_out", 0)
+                    slots[slot_id] = slot
 
         return state
+
+    def _key_metrics_for_tier(
+        self,
+        state: dict[str, Any],
+        tier: Literal["strong", "lite"],
+        now_ts: float,
+    ) -> dict[str, dict[str, Any]]:
+        configured_models = self.settings.models_for_tier(tier)
+        slots = state.get("slots", {})
+        key_stats = state.get("key_stats", {})
+        order_map = {k.key_id: idx for idx, k in enumerate(self.settings.keys)}
+        rpm_soft_cap = 4 if tier == "strong" else 10
+        metrics: dict[str, dict[str, Any]] = {}
+
+        for key_cfg in self.settings.keys:
+            kid = key_cfg.key_id
+            ks = key_stats.get(kid, {})
+            tier_slots = [slots[f"{kid}:{m}"] for m in configured_models if f"{kid}:{m}" in slots]
+            total_limit = sum(max(1, int(s.get("rpd_limit", 1))) for s in tier_slots) or 1
+            effective_used = sum(
+                int(s.get("rpd_limit", 1)) if s.get("exhausted_today") else int(s.get("used", 0))
+                for s in tier_slots
+            )
+            key_tier_ratio = round(effective_used / total_limit, 6)
+            recent_count = len([ts for ts in ks.get("recent_timestamps", []) if now_ts - ts <= 60.0])
+            rpm_hot = 1 if recent_count >= rpm_soft_cap else 0
+            key_last_ts = float(ks.get("last_used_ts", 0.0))
+            added_seq = int(ks.get("added_seq", 0))
+            order_idx = order_map.get(kid, 0)
+            newness_rank = (
+                (-added_seq, -order_idx)
+                if self.settings.key_order == "newest_first"
+                else (added_seq, order_idx)
+            )
+            metrics[kid] = {
+                "rpm_hot": rpm_hot,
+                "key_tier_ratio": key_tier_ratio,
+                "recent_count": recent_count,
+                "key_last_ts": key_last_ts,
+                "newness_rank": newness_rank,
+            }
+        return metrics
 
     def _key_fingerprint(self, key_id: str) -> str:
         for k in self.settings.keys:
@@ -249,20 +347,27 @@ class QuotaManager:
                     )
 
             models_order = list(self.settings.models_for_tier(tier))
-            key_stats = state.get("key_stats", {})
+            metrics = self._key_metrics_for_tier(state, tier, now_ts)
 
             def sort_key(slot: dict[str, Any]) -> tuple[Any, ...]:
                 kid = slot["key_id"]
-                ks = key_stats.get(kid, {})
-                recent = [ts for ts in ks.get("recent_timestamps", []) if now_ts - ts <= 60.0]
-                key_last_ts = float(ks.get("last_used_ts", 0.0))
+                m = metrics[kid]
                 pref_rank = 0 if (preferred_model and slot["model"] == preferred_model) else 1
-                ratio = round(float(slot.get("used", 0)) / max(1, int(slot.get("rpd_limit", 1))), 6)
+                slot_ratio = round(float(slot.get("used", 0)) / max(1, int(slot.get("rpd_limit", 1))), 6)
                 try:
                     model_idx = models_order.index(slot["model"])
                 except ValueError:
                     model_idx = 999
-                return (pref_rank, len(recent), key_last_ts, ratio, model_idx, kid)
+                return (
+                    pref_rank,
+                    m["rpm_hot"],
+                    m["key_tier_ratio"],
+                    m["recent_count"],
+                    m["key_last_ts"],
+                    slot_ratio,
+                    model_idx,
+                    m["newness_rank"],
+                )
 
             chosen = min(filtered, key=sort_key)
             return SlotSelection(
@@ -275,6 +380,51 @@ class QuotaManager:
                 last_used_ts=float(chosen.get("last_used_ts", 0.0)),
                 relaxed_exclude=relaxed,
             )
+
+    def rank_keys_for_tier(self, tier: Literal["strong", "lite"]) -> list[tuple[str, bool]]:
+        """Rank configured keys for parallel fan-out, preferring eligible and newest/freshest keys."""
+        if not self.settings.keys:
+            return []
+        now_ts = self._current_ts()
+        with self._locked_state(write=True) as state:
+            metrics = self._key_metrics_for_tier(state, tier, now_ts)
+            configured_models = self.settings.models_for_tier(tier)
+            slots = state.get("slots", {})
+            key_stats = state.get("key_stats", {})
+
+            ranked_rows: list[tuple[tuple[Any, ...], str, bool]] = []
+            for key_cfg in self.settings.keys:
+                kid = key_cfg.key_id
+                ks = key_stats.get(kid, {})
+                if ks.get("invalid_today"):
+                    availability_rank = 2
+                else:
+                    has_eligible = False
+                    has_cooldown_only = False
+                    for model in configured_models:
+                        slot = slots.get(f"{kid}:{model}", {})
+                        if slot.get("exhausted_today") or int(slot.get("used", 0)) >= int(slot.get("rpd_limit", 1)):
+                            continue
+                        if float(slot.get("cooldown_until", 0.0)) > now_ts:
+                            has_cooldown_only = True
+                        else:
+                            has_eligible = True
+                            break
+                    availability_rank = 0 if has_eligible else (1 if has_cooldown_only else 2)
+
+                m = metrics[kid]
+                sort_tuple = (
+                    availability_rank,
+                    m["rpm_hot"],
+                    m["key_tier_ratio"],
+                    m["recent_count"],
+                    m["key_last_ts"],
+                    m["newness_rank"],
+                )
+                ranked_rows.append((sort_tuple, kid, availability_rank == 0))
+
+            ranked_rows.sort(key=lambda item: item[0])
+            return [(kid, usable) for _, kid, usable in ranked_rows]
 
     def earliest_cooldown_wait(
         self,
@@ -482,10 +632,13 @@ class QuotaManager:
 
             return {
                 "date_pt": state.get("date_pt"),
+                "key_order": self.settings.key_order,
                 "keys_configured": [
                     {
                         "key_id": k.key_id,
                         "fingerprint": k.fingerprint,
+                        "source": k.source,
+                        "added_seq": int(key_stats.get(k.key_id, {}).get("added_seq", 0)),
                         "invalid_today": bool(key_stats.get(k.key_id, {}).get("invalid_today", False)),
                     }
                     for k in self.settings.keys

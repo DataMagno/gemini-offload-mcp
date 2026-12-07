@@ -260,7 +260,7 @@ class GeminiRouter:
     ) -> RouterResponse:
         if not self.settings.keys:
             raise ConfigurationError(
-                "No Gemini API keys configured. Set GEMINI_API_KEY_1 and GEMINI_API_KEY_2 in .env or ~/.config/gemini-offload/.env."
+                "No Gemini API keys configured. Set GEMINI_API_KEY_1..N, GEMINI_API_KEY_<NAME>, or GEMINI_API_KEYS in .env or ~/.config/gemini-offload/.env."
             )
 
         active_tier: Literal["strong", "lite"] = tier
@@ -476,14 +476,20 @@ class GeminiRouter:
         """List active Gemini API models on the first valid key and cross-check configured pools."""
         if not self.settings.keys:
             raise ConfigurationError(
-                "No Gemini API keys configured. Set GEMINI_API_KEY_1 / GEMINI_API_KEY_2 in .env."
+                "No Gemini API keys configured. Set GEMINI_API_KEY_1..N, GEMINI_API_KEY_<NAME>, or GEMINI_API_KEYS in .env."
             )
         last_exc: Exception | None = None
         available: list[str] = []
         used_key: str | None = None
         used_backend: str | None = None
 
-        for key_cfg in self.settings.keys:
+        keys_to_try = (
+            list(reversed(self.settings.keys))
+            if self.settings.key_order == "newest_first"
+            else list(self.settings.keys)
+        )
+
+        for key_cfg in keys_to_try:
             backend = (
                 "vertex_express"
                 if is_vertex_key(key_cfg.value, self.settings.use_vertexai)

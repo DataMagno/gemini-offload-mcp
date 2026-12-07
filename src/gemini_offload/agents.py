@@ -495,6 +495,10 @@ class GeminiAgentPool:
             )
             for k in self.settings.keys
         ]
+        self._key_router_map: dict[str, GeminiRouter] = {
+            key_cfg.key_id: router
+            for key_cfg, router in zip(self.settings.keys, self.key_routers)
+        }
 
     def run_agent(
         self,
@@ -518,6 +522,7 @@ class GeminiAgentPool:
         search_query: str | None = None,
         google_search_grounding: bool = False,
         _key_router_index: int | None = None,
+        _dedicated_router: GeminiRouter | None = None,
     ) -> dict[str, Any]:
         """Run a single Gemini subagent with role preset, attachments, web context, sanitized schema, and file handoff."""
         if not prompt or not prompt.strip():
@@ -551,8 +556,11 @@ class GeminiAgentPool:
                 enable_google_search=google_search_grounding,
             )
 
-        if _key_router_index is not None and self.key_routers:
+        dedicated: GeminiRouter | None = _dedicated_router
+        if dedicated is None and _key_router_index is not None and self.key_routers:
             dedicated = self.key_routers[_key_router_index % len(self.key_routers)]
+
+        if dedicated is not None:
             try:
                 resp = _invoke(dedicated)
             except QuotaExhaustedError:
@@ -665,12 +673,16 @@ class GeminiAgentPool:
 
         if pending and not self.settings.keys:
             raise ConfigurationError(
-                "No Gemini API keys configured. Set GEMINI_API_KEY_1 and GEMINI_API_KEY_2 in .env."
+                "No Gemini API keys configured. Set GEMINI_API_KEY_1..N, GEMINI_API_KEY_<NAME>, or GEMINI_API_KEYS in .env."
             )
 
         if pending:
-            num_keys = len(self.key_routers)
-            worker_cap = num_keys if max_workers is None else max(1, int(max_workers))
+            ranked = self.fallback_router.quota.rank_keys_for_tier(tier)
+            usable_ids = [kid for kid, usable in ranked if usable and kid in self._key_router_map]
+            ordered_ids = usable_ids or [kid for kid, _ in ranked if kid in self._key_router_map]
+            active_routers = [self._key_router_map[kid] for kid in ordered_ids] or list(self.key_routers)
+            num_keys = len(active_routers)
+            worker_cap = min(max(1, num_keys), 16) if max_workers is None else max(1, int(max_workers))
             workers = min(len(pending), worker_cap)
             key_locks = [threading.Lock() for _ in range(num_keys)]
             base_common = list(common_files or [])
@@ -712,7 +724,7 @@ class GeminiAgentPool:
                         web_search=bool(web_search or spec.web_search),
                         search_query=spec.search_query or search_query,
                         google_search_grounding=google_search_grounding,
-                        _key_router_index=slot,
+                        _dedicated_router=(active_routers[slot] if slot is not None else None),
                     )
                     res["id"] = spec.id
                     res["status"] = "completed"

@@ -49,11 +49,12 @@ def _resolve_watched_env_path(settings: Settings) -> Path | None:
     return None
 
 
-def _get_env_mtime_ns(path: Path | None) -> int | None:
+def _get_env_signature(path: Path | None) -> tuple[str, int, int] | None:
     if path is None or not path.is_file():
         return None
     try:
-        return path.stat().st_mtime_ns
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
     except OSError:
         return None
 
@@ -62,24 +63,24 @@ _POOL_LOCK = threading.Lock()
 _SETTINGS = Settings.from_env()
 _configure_logging(_SETTINGS)
 _POOL = GeminiAgentPool(settings=_SETTINGS)
-_ENV_MTIME_NS: int | None = _get_env_mtime_ns(_resolve_watched_env_path(_SETTINGS))
+_ENV_SIG: tuple[str, int, int] | None = _get_env_signature(_resolve_watched_env_path(_SETTINGS))
 
 
 def _get_pool() -> GeminiAgentPool:
-    """Return the active pool, auto-reloading .env when edited or populated at runtime."""
-    global _SETTINGS, _POOL, _ENV_MTIME_NS
+    """Return the active pool, auto-reloading .env when edited, populated, or trimmed at runtime."""
+    global _SETTINGS, _POOL, _ENV_SIG
     with _POOL_LOCK:
         watched = _resolve_watched_env_path(_SETTINGS)
-        current_mtime_ns = _get_env_mtime_ns(watched)
+        current_sig = _get_env_signature(watched)
         needs_reload = (
-            (current_mtime_ns is not None and current_mtime_ns != _ENV_MTIME_NS)
+            current_sig != _ENV_SIG
             or (not _SETTINGS.keys and watched is not None)
         )
         if needs_reload:
             _SETTINGS = Settings.from_env(override_env=True)
             _configure_logging(_SETTINGS)
             _POOL = GeminiAgentPool(settings=_SETTINGS)
-            _ENV_MTIME_NS = _get_env_mtime_ns(_resolve_watched_env_path(_SETTINGS))
+            _ENV_SIG = _get_env_signature(_resolve_watched_env_path(_SETTINGS))
             logging.getLogger("gemini_offload.mcp").info(
                 "Reloaded configuration (%d key(s) configured).",
                 len(_SETTINGS.keys),
@@ -101,12 +102,16 @@ def gemini_offload_quota_status(include_slots: bool = False) -> str:
     if not include_slots:
         slots = status.pop("slots", [])
         status["slots_count"] = len(slots)
+    num_keys = len(status.get("keys_configured", []))
     status["free_tier_guidance"] = {
-        "strong_real_rpd_approx": 90,
-        "lite_rpd_approx": 2000,
+        "keys_count": num_keys,
+        "key_order": status.get("key_order", _get_pool().settings.key_order),
+        "strong_real_rpd_approx": 45 * num_keys,
+        "lite_rpd_approx": 1000 * num_keys,
         "note": (
-            "Empirically, Free Tier 'strong' keys saturate around ~90 combined calls/day while 'lite' provides "
-            "~2000/day; prefer 'lite' for high-volume extraction, batches, and Playwright visual QA."
+            f"Empirically, Free Tier 'strong' averages ~45 calls/day per project key (~{45 * num_keys} combined "
+            f"across {num_keys} key(s)) and 'lite' provides ~1000/day per key (~{1000 * num_keys} total); keys added "
+            "to .env hot-reload automatically and rotate newest-first."
         ),
     }
     return _dump(status)

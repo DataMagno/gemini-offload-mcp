@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -18,6 +19,8 @@ from gemini_offload.agents import (
     resolve_system_instruction,
     validate_attachment_paths,
 )
+from gemini_offload.config import ApiKeyConfig, Settings
+from gemini_offload.quota import QuotaManager
 
 
 class _FakeFiles:
@@ -382,3 +385,95 @@ def test_review_artifact_and_cli_subcommands(test_settings, tmp_path: Path, caps
     cli_rev = json.loads(capsys.readouterr().out)
     assert cli_rev["veredito"] == "APROVADO_COM_RESSALVAS"
     assert len(cli_rev["achados_criticos_altos"]) == 1
+
+
+def test_n_key_env_discovery_hot_reload_removal_and_batch_newest_first(tmp_path: Path, monkeypatch) -> None:
+    import gemini_offload.config as cfg_mod
+
+    monkeypatch.setattr(cfg_mod, "_DOTENV_MANAGED", {})
+    for k in list(os.environ):
+        if k.startswith("GEMINI_API_KEY") or k.startswith("GEMINI_OFFLOAD_"):
+            monkeypatch.delenv(k, raising=False)
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "GEMINI_API_KEY_1=TEST_KEY_ALPHA_1111\n"
+        "GEMINI_API_KEY_2=TEST_KEY_BETA_2222\n"
+        "GEMINI_API_KEY_WORK=TEST_KEY_WORK_3333\n"
+        "GEMINI_API_KEYS=TEST_KEY_DELTA_4444,TEST_KEY_EPSILON_5555,TEST_KEY_ALPHA_1111,YOUR_KEY_PLACEHOLDER\n",
+        encoding="utf-8",
+    )
+
+    s1 = Settings.from_env(env_file=env_file, cache_dir=tmp_path / ".cache_env", override_env=True)
+    assert [k.key_id for k in s1.keys] == ["key1", "key2", "key_work", "key3", "key4"]
+    assert s1.max_retries == 10
+    assert s1.key_order == "newest_first"
+
+    # Remove GEMINI_API_KEY_1 and add GEMINI_API_KEY_6: reconciliation removes key1 from os.environ
+    env_file.write_text(
+        "GEMINI_API_KEY_2=TEST_KEY_BETA_2222\n"
+        "GEMINI_API_KEY_WORK=TEST_KEY_WORK_3333\n"
+        "GEMINI_API_KEYS=TEST_KEY_DELTA_4444,TEST_KEY_EPSILON_5555\n"
+        "GEMINI_API_KEY_6=TEST_KEY_ZETA_6666\n",
+        encoding="utf-8",
+    )
+    s2 = Settings.from_env(env_file=env_file, cache_dir=tmp_path / ".cache_env", override_env=True)
+    assert "GEMINI_API_KEY_1" not in os.environ
+    assert [k.key_id for k in s2.keys] == ["key2", "key_work", "key1", "key3", "key6"]
+
+    # Cleanup dotenv state back onto empty env before batch check
+    env_file.write_text("", encoding="utf-8")
+    Settings.from_env(env_file=env_file, cache_dir=tmp_path / ".cache_env", override_env=True)
+
+    # Batch newest-first across 4 keys where key1 & key2 already have prior usage in lite
+    cache_batch = tmp_path / ".cache_batch"
+    s_old = Settings(
+        cache_dir=cache_batch,
+        keys=(
+            ApiKeyConfig("key1", "TEST_BATCH_KEY_0001", "...0001"),
+            ApiKeyConfig("key2", "TEST_BATCH_KEY_0002", "...0002"),
+        ),
+        min_interval_sec=0.0,
+    )
+    qm_old = QuotaManager(s_old, sleep_fn=lambda _: None)
+    for _ in range(4):
+        sl = qm_old.select_slot("lite")
+        assert sl is not None
+        qm_old.record_success(sl.key_id, sl.model)
+
+    s_four = Settings(
+        cache_dir=cache_batch,
+        keys=(
+            ApiKeyConfig("key1", "TEST_BATCH_KEY_0001", "...0001"),
+            ApiKeyConfig("key2", "TEST_BATCH_KEY_0002", "...0002"),
+            ApiKeyConfig("key3", "TEST_BATCH_KEY_0003", "...0003"),
+            ApiKeyConfig("key4", "TEST_BATCH_KEY_0004", "...0004"),
+        ),
+        min_interval_sec=0.0,
+    )
+
+    def batch_handler(key_tag: str, model: str, contents, config):
+        del model, contents, config
+        time.sleep(0.01)
+        return SimpleNamespace(
+            text=json.dumps({"key": key_tag}),
+            parsed=None,
+            usage_metadata=SimpleNamespace(prompt_token_count=5, candidates_token_count=3),
+        )
+
+    pool = GeminiAgentPool(
+        settings=s_four,
+        client_factory=lambda raw: _FakeClient(raw[-4:], batch_handler),
+        sleep_fn=lambda _: None,
+    )
+    summary = pool.run_parallel_batch(
+        tasks=[
+            {"id": "n1", "prompt": "One", "out_path": str(tmp_path / "n1.json")},
+            {"id": "n2", "prompt": "Two", "out_path": str(tmp_path / "n2.json")},
+        ],
+        tier="lite",
+        json_mode=True,
+        resume=False,
+    )
+    assert summary["ok"] is True
+    assert set(summary["keys_used"]) == {"key3", "key4"}

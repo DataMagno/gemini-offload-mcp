@@ -16,7 +16,7 @@ Agentes principais de programação (Antigravity, Claude Code, Cursor, Codex) s�
 
 O **gemini-offload-mcp** empacota o SDK `google-genai` atrás de um **servidor MCP** enxuto (acompanhado por CLI e Skill portátil) que:
 
-- **Distribui tarefas em paralelo pelas suas chaves Gemini** (`key1` + `key2` de dois projetos distintos no Google AI Studio) usando routers dedicados por chave, locks em thread e `quota_state.json` sincronizado por lock de arquivo, evitando gargalo em uma única chave.
+- **Distribui tarefas em paralelo por quantas chaves Gemini você configurar no `.env`** (`GEMINI_API_KEY_1..N`, `GEMINI_API_KEY_<NOME>` ou `GEMINI_API_KEYS` de projetos separados no Google AI Studio) com hot-reload em tempo real sem reiniciar o MCP, priorização das chaves mais novas (`GEMINI_OFFLOAD_KEY_ORDER=newest_first`), routers dedicados por chave e `quota_state.json` sincronizado por lock de arquivo.
 - **Usa handoff por arquivo por padrão:** os workers gravam textos, JSONs, prints e relatórios completos direto em disco (`out_path` / `out_json`) e devolvem ao agente principal apenas resumos compactos e achados `critico`/`alto`.
 - **Protege contra armadilhas reais do Free Tier:** sanitiza restrições de JSON Schema que geram `HTTP 400`, isola uploads da Files API por chave (cache de `46h`), impede que erros `429` do `google_search` nativo sujem o saldo dos slots normais e bloqueia anexos com segredos.
 - **Audita interfaces web sem queimar tokens de visão no agente principal:** executa Playwright headless (`desktop` + `mobile`) localmente (`0` tokens), detecta overflow horizontal real no mobile usando `documentElement.clientWidth`, coleta erros de console/HTTP/imagens quebradas e opcionalmente envia os prints para a visão do Gemini `lite` devolver o veredito estruturado.
@@ -66,10 +66,10 @@ Para habilitar também auditoria visual web com Playwright (`gemini_offload_insp
 .venv/bin/playwright install chromium-headless-shell
 ```
 
-### 2. Configurar chaves Gemini de 2 projetos separados
+### 2. Configurar quantas chaves Gemini quiser (de projetos separados)
 
 > [!IMPORTANT]
-> Para **dobrar** de fato a cota diária do Free Tier, crie `GEMINI_API_KEY_1` e `GEMINI_API_KEY_2` em **dois projetos diferentes** no Google AI Studio (os limites são contabilizados por projeto).
+> Para **multiplicar** sua cota diária do Free Tier, crie chaves (`GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, ..., `GEMINI_API_KEY_<NOME>` ou em lista `GEMINI_API_KEYS`) em **projetos distintos** no Google AI Studio (os limites são contabilizados por projeto). Novas chaves adicionadas no `.env` entram automaticamente em runtime via hot-reload e passam a ter prioridade na rotação (**mais novas primeiro**, `GEMINI_OFFLOAD_KEY_ORDER=newest_first` por padrão, ou `oldest_first` se preferir).
 
 Salve as chaves em `~/.config/gemini-offload/.env` (recomendado, com `chmod 600` fora dos seus repositórios) ou em `./.env`:
 
@@ -77,7 +77,7 @@ Salve as chaves em `~/.config/gemini-offload/.env` (recomendado, com `chmod 600`
 mkdir -p ~/.config/gemini-offload
 cp .env.example ~/.config/gemini-offload/.env
 chmod 600 ~/.config/gemini-offload/.env
-# Edite ~/.config/gemini-offload/.env e cole GEMINI_API_KEY_1 e GEMINI_API_KEY_2
+# Edite ~/.config/gemini-offload/.env e adicione GEMINI_API_KEY_1, GEMINI_API_KEY_2, GEMINI_API_KEY_3, ...
 ```
 
 Valide as chaves e o paralelismo em segundos:
@@ -106,7 +106,7 @@ Adicione `"gemini-offload"` na configuração MCP do seu host (por exemplo `~/.g
 }
 ```
 
-Reinicie ou recarregue os servidores MCP no host. O gemini-offload-mcp monitora alterações no `.env` (`st_mtime_ns`) e recarrega as chaves automaticamente em runtime.
+Reinicie ou recarregue os servidores MCP no host. Sempre que você adicionar, trocar ou remover chaves no `.env`, o gemini-offload-mcp detecta a mudança (`mtime_ns` + tamanho), reconcilia `os.environ` e `quota_state.json` (via `key_hash`) e rotaciona automaticamente entre as chaves mais novas sem reiniciar o MCP.
 
 Para ensinar o agente principal *quando* e *como* delegar para o gemini-offload-mcp economizando o máximo de contexto, copie a skill inclusa:
 
@@ -125,7 +125,7 @@ cp -r skills/gemini-offload/* ~/.gemini/config/skills/gemini-offload/
 | `gemini_offload_list_models` | Confirma modelos ativos nos pools `strong` e `lite` | Retorna disponibilidade consolidada |
 | `gemini_offload_list_roles` | Lista os 9 papéis pré-definidos e aliases | Referência sob demanda |
 | `gemini_offload_run` | Executa 1 subagente com papel, anexos, `urls`, `web_search` e schema JSON sanitizado | Quando `out_path` é informado, grava em disco e omite o texto completo do retorno |
-| `gemini_offload_batch` | Distribui lote em paralelo entre `key1` e `key2` com suporte a `common_files`, `urls` e `web_search` | Pula arquivos válidos já existentes quando `resume=True`; devolve resumo compacto |
+| `gemini_offload_batch` | Distribui lote em paralelo por todas as N chaves configuradas (priorizando as mais novas/com menos uso) | Pula arquivos válidos já existentes quando `resume=True`; devolve resumo compacto |
 | `gemini_offload_review` | Revisão cruzada `adversarial`, `blind`, `editorial` ou `security` | Exige modelo diferente (`exclude_model`), grava `out_json` e retorna só contagens + `critico`/`alto` |
 | `gemini_offload_web_search` | Busca técnica concorrente em MDN, Wikipedia EN/PT, DDG, StackOverflow e GitHub (+ Brave opcional) | **0 tokens Gemini**; deduplica e intercala fontes |
 | `gemini_offload_inspect_web` | Captura Playwright (`desktop` + `mobile`) + telemetria DOM/console/rede + análise visual Gemini | Coleta Playwright com **0 tokens LLM**; por padrão analisa no tier `lite` e grava `audit.json` + PNGs |

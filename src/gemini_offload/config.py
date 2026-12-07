@@ -1,13 +1,15 @@
 """Environment, API key discovery, and model-pool configuration for gemini-offload-mcp."""
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Literal, Sequence
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 DEFAULT_STRONG_MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
 DEFAULT_LITE_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
@@ -20,6 +22,11 @@ _PLACEHOLDER_PREFIXES = (
     "placeholder",
     "<",
 )
+_EXCLUDED_NAMED_KEY_SUFFIXES = frozenset({"ORDER", "ROTATION", "MODE", "FILE", "PATH"})
+_LIST_KEY_VARS = ("GEMINI_API_KEYS", "GEMINI_OFFLOAD_API_KEYS")
+
+_DOTENV_LOCK = threading.Lock()
+_DOTENV_MANAGED: dict[str, str | None] = {}
 
 
 @dataclass(frozen=True)
@@ -29,6 +36,13 @@ class ApiKeyConfig:
     key_id: str
     value: str
     fingerprint: str
+    source: str = ""
+    key_hash: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.key_hash:
+            digest = hashlib.sha256(self.value.encode("utf-8")).hexdigest()[:12]
+            object.__setattr__(self, "key_hash", digest)
 
 
 @dataclass(frozen=True)
@@ -39,6 +53,7 @@ class Settings:
     keys: tuple[ApiKeyConfig, ...]
     env_file_path: Path | None = None
     use_vertexai: bool | None = None
+    key_order: Literal["newest_first", "oldest_first"] = "newest_first"
     strong_models: tuple[str, ...] = DEFAULT_STRONG_MODELS
     lite_models: tuple[str, ...] = DEFAULT_LITE_MODELS
     strong_rpd: int = 20
@@ -77,7 +92,10 @@ class Settings:
         override_keys: Sequence[str] | None = None,
         override_env: bool = False,
     ) -> "Settings":
-        loaded_env = load_env_files(explicit_env_file=env_file, override=override_env)
+        loaded_env, env_var_order = load_env_files_with_order(
+            explicit_env_file=env_file,
+            override=override_env,
+        )
 
         raw_cache = os.environ.get("GEMINI_OFFLOAD_CACHE_DIR", "").strip()
         resolved_cache = (
@@ -86,23 +104,37 @@ class Settings:
             else Path(raw_cache or (Path.home() / ".cache" / "gemini-offload")).expanduser().resolve()
         )
 
-        raw_keys = list(override_keys) if override_keys is not None else collect_api_keys_from_environ()
-        keys = tuple(_build_key_config(f"key{idx}", raw) for idx, raw in enumerate(raw_keys, start=1))
+        if override_keys is not None:
+            keys = tuple(
+                _build_key_config(f"key{idx}", _clean_key(raw), source=f"override[{idx}]")
+                for idx, raw in enumerate(override_keys, start=1)
+                if _is_valid_key(raw)
+            )
+        else:
+            keys = tuple(collect_api_key_configs_from_environ(env_var_order=env_var_order))
 
         strong_models = _parse_csv_env("GEMINI_OFFLOAD_STRONG_MODELS", DEFAULT_STRONG_MODELS)
         lite_models = _parse_csv_env("GEMINI_OFFLOAD_LITE_MODELS", DEFAULT_LITE_MODELS)
+        key_order = _parse_key_order_env("GEMINI_OFFLOAD_KEY_ORDER")
+        raw_max_retries = os.environ.get("GEMINI_OFFLOAD_MAX_RETRIES", "").strip()
+        default_retries = max(6, len(keys) * 2)
 
         return cls(
             cache_dir=resolved_cache,
             keys=keys,
             env_file_path=loaded_env,
             use_vertexai=_parse_optional_bool_env("GEMINI_OFFLOAD_USE_VERTEXAI"),
+            key_order=key_order,
             strong_models=strong_models,
             lite_models=lite_models,
             strong_rpd=_parse_int_env("GEMINI_OFFLOAD_STRONG_RPD", 20, minimum=1),
             lite_rpd=_parse_int_env("GEMINI_OFFLOAD_LITE_RPD", 500, minimum=1),
             min_interval_sec=_parse_float_env("GEMINI_OFFLOAD_MIN_INTERVAL_SEC", 2.0, minimum=0.0),
-            max_retries=_parse_int_env("GEMINI_OFFLOAD_MAX_RETRIES", 6, minimum=1),
+            max_retries=(
+                _parse_int_env("GEMINI_OFFLOAD_MAX_RETRIES", default_retries, minimum=1)
+                if raw_max_retries
+                else default_retries
+            ),
             request_timeout_sec=_parse_float_env("GEMINI_OFFLOAD_REQUEST_TIMEOUT_SEC", 240.0, minimum=5.0),
         )
 
@@ -120,16 +152,59 @@ def resolve_candidate_env_paths(explicit_env_file: str | Path | None = None) -> 
     return candidates
 
 
+def load_env_files_with_order(
+    explicit_env_file: str | Path | None = None,
+    override: bool = False,
+) -> tuple[Path | None, list[str]]:
+    """Load the first existing .env file, reconcile removed keys when overriding, and preserve line order."""
+    chosen: Path | None = None
+    for candidate in resolve_candidate_env_paths(explicit_env_file):
+        if candidate.is_file():
+            chosen = candidate.resolve()
+            break
+
+    with _DOTENV_LOCK:
+        if chosen is None:
+            if override:
+                for old_k in list(_DOTENV_MANAGED):
+                    orig = _DOTENV_MANAGED.pop(old_k)
+                    if orig is None:
+                        os.environ.pop(old_k, None)
+                    else:
+                        os.environ[old_k] = orig
+            return None, []
+
+        raw_values = dotenv_values(chosen)
+        parsed = {k: v for k, v in raw_values.items() if v is not None}
+
+        if override:
+            for old_k in list(_DOTENV_MANAGED):
+                if old_k not in parsed:
+                    orig = _DOTENV_MANAGED.pop(old_k)
+                    if orig is None:
+                        os.environ.pop(old_k, None)
+                    else:
+                        os.environ[old_k] = orig
+            for k, v in parsed.items():
+                if k not in _DOTENV_MANAGED:
+                    _DOTENV_MANAGED[k] = os.environ.get(k)
+                os.environ[k] = v
+        else:
+            for k, v in parsed.items():
+                if k not in os.environ:
+                    _DOTENV_MANAGED.setdefault(k, None)
+                    os.environ[k] = v
+
+        return chosen, list(parsed.keys())
+
+
 def load_env_files(
     explicit_env_file: str | Path | None = None,
     override: bool = False,
 ) -> Path | None:
     """Load the first existing .env file from candidate locations."""
-    for candidate in resolve_candidate_env_paths(explicit_env_file):
-        if candidate.is_file():
-            load_dotenv(dotenv_path=candidate, override=override)
-            return candidate.resolve()
-    return None
+    chosen, _ = load_env_files_with_order(explicit_env_file=explicit_env_file, override=override)
+    return chosen
 
 
 def is_vertex_key(api_key: str, override: bool | None = None) -> bool:
@@ -139,8 +214,12 @@ def is_vertex_key(api_key: str, override: bool | None = None) -> bool:
     return False
 
 
+def _clean_key(raw: str) -> str:
+    return raw.strip().strip('"').strip("'")
+
+
 def _is_valid_key(raw: str) -> bool:
-    cleaned = raw.strip().strip('"').strip("'")
+    cleaned = _clean_key(raw)
     if not cleaned:
         return False
     lower = cleaned.lower()
@@ -151,36 +230,106 @@ def _is_valid_key(raw: str) -> bool:
     return True
 
 
-def collect_api_keys_from_environ() -> list[str]:
-    """Collect deduplicated Gemini keys from GEMINI_API_KEYS, GEMINI_API_KEY_1..N, and GEMINI_API_KEY."""
-    found: list[str] = []
+def _split_key_list(raw: str) -> list[str]:
+    return [_clean_key(part) for part in re.split(r"[,;\r\n]+", raw) if part.strip()]
 
-    csv_keys = os.environ.get("GEMINI_API_KEYS", "")
-    if csv_keys.strip():
-        for part in csv_keys.split(","):
-            val = part.strip()
-            if _is_valid_key(val) and val not in found:
-                found.append(val)
 
-    numbered: list[tuple[int, str]] = []
-    for name, val in os.environ.items():
-        m = re.fullmatch(r"GEMINI_API_KEY_(\d+)", name)
-        if m and _is_valid_key(val):
-            numbered.append((int(m.group(1)), val.strip()))
-    for _, val in sorted(numbered, key=lambda item: item[0]):
-        if val not in found:
-            found.append(val)
+def collect_api_key_configs_from_environ(
+    env_var_order: Sequence[str] | None = None,
+) -> list[ApiKeyConfig]:
+    """Collect deduplicated Gemini keys preserving .env declaration order across any N keys."""
+    ordered_vars: list[str] = []
+    seen_vars: set[str] = set()
+    for name in env_var_order or ():
+        if name not in seen_vars:
+            seen_vars.add(name)
+            ordered_vars.append(name)
 
-    single = os.environ.get("GEMINI_API_KEY", "").strip()
-    if _is_valid_key(single) and single not in found:
-        found.append(single)
+    extra_numbered: list[tuple[int, str]] = []
+    extra_named: list[str] = []
+    if "GEMINI_API_KEY" in os.environ and "GEMINI_API_KEY" not in seen_vars:
+        seen_vars.add("GEMINI_API_KEY")
+        ordered_vars.append("GEMINI_API_KEY")
+
+    for name in os.environ:
+        if name in seen_vars or name in _LIST_KEY_VARS:
+            continue
+        m_num = re.fullmatch(r"GEMINI_API_KEY_(\d+)", name)
+        if m_num:
+            extra_numbered.append((int(m_num.group(1)), name))
+            continue
+        m_named = re.fullmatch(r"GEMINI_API_KEY_([A-Za-z][A-Za-z0-9_]*)", name)
+        if m_named and m_named.group(1).upper() not in _EXCLUDED_NAMED_KEY_SUFFIXES:
+            extra_named.append(name)
+
+    for _, name in sorted(extra_numbered, key=lambda item: item[0]):
+        seen_vars.add(name)
+        ordered_vars.append(name)
+    for name in sorted(extra_named):
+        seen_vars.add(name)
+        ordered_vars.append(name)
+    for list_var in _LIST_KEY_VARS:
+        if list_var in os.environ and list_var not in seen_vars:
+            seen_vars.add(list_var)
+            ordered_vars.append(list_var)
+
+    found: list[ApiKeyConfig] = []
+    seen_values: set[str] = set()
+    used_ids: set[str] = set()
+
+    def _next_key_id() -> str:
+        n = 1
+        while f"key{n}" in used_ids:
+            n += 1
+        return f"key{n}"
+
+    def _append_key(preferred_id: str | None, cleaned: str, source: str) -> None:
+        if not _is_valid_key(cleaned) or cleaned in seen_values:
+            return
+        seen_values.add(cleaned)
+        kid = preferred_id if (preferred_id and preferred_id not in used_ids) else _next_key_id()
+        used_ids.add(kid)
+        found.append(_build_key_config(kid, cleaned, source=source))
+
+    for var_name in ordered_vars:
+        raw_val = os.environ.get(var_name, "")
+        if not raw_val:
+            continue
+        if var_name in _LIST_KEY_VARS:
+            for idx, item in enumerate(_split_key_list(raw_val), start=1):
+                _append_key(None, item, source=f"{var_name}[{idx}]")
+            continue
+        m_num = re.fullmatch(r"GEMINI_API_KEY_(\d+)", var_name)
+        if m_num:
+            _append_key(f"key{int(m_num.group(1))}", _clean_key(raw_val), source=var_name)
+            continue
+        m_named = re.fullmatch(r"GEMINI_API_KEY_([A-Za-z][A-Za-z0-9_]*)", var_name)
+        if m_named:
+            suffix = m_named.group(1).upper()
+            if suffix not in _EXCLUDED_NAMED_KEY_SUFFIXES:
+                _append_key(f"key_{suffix.lower()}", _clean_key(raw_val), source=var_name)
+            continue
+        if var_name == "GEMINI_API_KEY":
+            _append_key(None, _clean_key(raw_val), source=var_name)
 
     return found
 
 
-def _build_key_config(key_id: str, value: str) -> ApiKeyConfig:
+def collect_api_keys_from_environ() -> list[str]:
+    """Collect deduplicated Gemini key strings from environment variables."""
+    return [cfg.value for cfg in collect_api_key_configs_from_environ()]
+
+
+def _build_key_config(key_id: str, value: str, source: str = "") -> ApiKeyConfig:
     fp = f"...{value[-4:]}" if len(value) >= 8 else "***"
-    return ApiKeyConfig(key_id=key_id, value=value, fingerprint=fp)
+    return ApiKeyConfig(key_id=key_id, value=value, fingerprint=fp, source=source)
+
+
+def _parse_key_order_env(name: str) -> Literal["newest_first", "oldest_first"]:
+    raw = os.environ.get(name, "").strip().lower()
+    if raw in {"oldest_first", "oldest", "fifo", "balanced"}:
+        return "oldest_first"
+    return "newest_first"
 
 
 def _parse_csv_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:

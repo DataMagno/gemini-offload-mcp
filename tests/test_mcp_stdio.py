@@ -83,4 +83,32 @@ def test_mcp_stdio_tools_roles_and_hot_reload(tmp_path: Path) -> None:
                 assert len(q2_full["slots"]) == 10
                 assert "slots_count" not in q2_full
 
+                # Hot-add keys 3 and EXTRA live without restarting MCP
+                env_file.write_text(
+                    "GEMINI_API_KEY_1=TEST_MCP_HOTRELOAD_KEY_001\n"
+                    "GEMINI_API_KEY_2=TEST_MCP_HOTRELOAD_KEY_002\n"
+                    "GEMINI_API_KEY_3=TEST_MCP_HOTRELOAD_KEY_003\n"
+                    "GEMINI_API_KEY_EXTRA=TEST_MCP_HOTRELOAD_KEY_004\n"
+                    "GEMINI_OFFLOAD_STRONG_MODELS=gemini-4-hydrogen,gemini-3.8-flash,gemini-3.6-flash\n",
+                    encoding="utf-8",
+                )
+                q3 = json.loads((await session.call_tool("gemini_offload_quota_status", {})).content[0].text)
+                assert len(q3["keys_configured"]) == 4
+                assert q3["strong"]["limit"] == 240
+                assert q3["slots_count"] == 20
+                assert q3["free_tier_guidance"]["strong_real_rpd_approx"] == 180
+
+                # Hot-remove key 1 live without restarting MCP
+                env_file.write_text(
+                    "GEMINI_API_KEY_2=TEST_MCP_HOTRELOAD_KEY_002\n"
+                    "GEMINI_API_KEY_3=TEST_MCP_HOTRELOAD_KEY_003\n"
+                    "GEMINI_API_KEY_EXTRA=TEST_MCP_HOTRELOAD_KEY_004\n"
+                    "GEMINI_OFFLOAD_STRONG_MODELS=gemini-4-hydrogen,gemini-3.8-flash,gemini-3.6-flash\n",
+                    encoding="utf-8",
+                )
+                q4 = json.loads((await session.call_tool("gemini_offload_quota_status", {})).content[0].text)
+                assert len(q4["keys_configured"]) == 3
+                assert q4["strong"]["limit"] == 180
+                assert q4["slots_count"] == 15
+
     asyncio.run(_run())

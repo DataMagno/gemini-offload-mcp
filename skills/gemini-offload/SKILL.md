@@ -13,7 +13,7 @@ Offload token-heavy reading, batch drafting, cross-model QA, and frontend UI aud
 
 - **Delegate via `gemini-offload` MCP when:**
   - Researching documentation/APIs (`gemini_offload_web_search` at 0 Gemini tokens, or `gemini_offload_run` with `urls` / `web_search=true`).
-  - Producing structured JSON, curriculum/lessons, datasets, docs, or multi-module drafts concurrently across 2+ API keys (`gemini_offload_batch` with `out_path` + `resume=true`).
+  - Producing structured JSON, curriculum/lessons, datasets, docs, or multi-module drafts concurrently across N configured API keys (`gemini_offload_batch` with `out_path` + `resume=true`, prioritized newest-first).
   - Reading PDFs, screenshots, diagrams, audio, or huge logs (`files` via Gemini Files API / inline parts).
   - Running skeptical cross-model audits (`gemini_offload_review` with `exclude_model` != author model).
   - Inspecting frontend layout, mobile overflow, console errors, network `4xx`/`5xx`, or broken images (`gemini_offload_inspect_web`).
@@ -26,8 +26,9 @@ Offload token-heavy reading, batch drafting, cross-model QA, and frontend UI aud
 
 Call `gemini_offload_quota_status` (`include_slots=false` by default to keep payloads tiny):
 
-- **`strong` (~90 real calls/day combined across 2 Free Tier keys):** reserve for deep architecture, hard reasoning, and critical adversarial reviews. Set `allow_lite_fallback: true` unless strict `strong` quality is required.
-- **`lite` (~2,000 calls/day across 2 models x 2 keys):** default choice for large parallel batches, PDF/log extraction, surgical `refiner` patches, `url_context`, and Playwright `gemini_offload_inspect_web` vision audits.
+- **`strong` (~45 real calls/day per Free Tier project key):** reserve for deep architecture, hard reasoning, and critical adversarial reviews. Set `allow_lite_fallback: true` unless strict `strong` quality is required.
+- **`lite` (~1,000 calls/day per Free Tier key across 2 models):** default choice for large parallel batches, PDF/log extraction, surgical `refiner` patches, `url_context`, and Playwright `gemini_offload_inspect_web` vision audits.
+- **Hot-reloaded N-key rotation:** keys added to `.env` (`GEMINI_API_KEY_1..N`, `GEMINI_API_KEY_<NAME>`, or `GEMINI_API_KEYS`) are picked up automatically without restarting MCP and prioritized **newest-first**.
 - **Local deterministic layer (`0` tokens):** run regex/lint/invariant checks, deduplication, and option shuffling locally instead of spending model calls.
 
 ## 3. Core MCP Workflow (Maximum Token Savings)
