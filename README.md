@@ -222,6 +222,10 @@ gemini-offload-mcp includes defensive guardrails documented in [SECURITY.md](SEC
 .venv/bin/pytest -v tests
 ```
 
+## Contributing
+
+Contributions are welcome! Please review [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md) before opening a pull request.
+
 ## License
 
 [MIT](LICENSE)

@@ -189,6 +189,10 @@ Consulte [SECURITY.md](SECURITY.md) para detalhes completos sobre:
 .venv/bin/pytest -v tests
 ```
 
+## Contribuindo
+
+Contribuições são bem-vindas! Leia [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md) e [CHANGELOG.md](CHANGELOG.md) antes de abrir um pull request.
+
 ## Licença
 
 [MIT](LICENSE)
