@@ -1,0 +1,227 @@
+# gemini-offload-mcp
+
+**Offload token-heavy research, parallel batch generation, cross-model QA, and Playwright visual web auditing from your primary coding agent to parallel Gemini Free Tier workers — over MCP.**
+
+[🇧🇷 Ler em Português](README.pt-BR.md)
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-10B981.svg)](src/gemini_offload/mcp_server.py)
+
+---
+
+## Why gemini-offload-mcp?
+
+Primary coding agents (Antigravity, Claude Code, Cursor, Codex) excel at architecture, code navigation, tool execution, and precise refactoring — but their frontier context and rate limits are expensive. Using your primary agent to read huge PDFs, draft 20 curriculum modules, look directly at dozens of screenshots, or run multi-lens reviews burns quota fast.
+
+**gemini-offload-mcp** wraps the `google-genai` SDK behind a lightweight **MCP server** (plus a matching CLI and companion Agent Skill) that:
+
+- **Distributes parallel workers across multiple API keys** (`key1` + `key2` from separate Google AI Studio projects) using per-key dedicated routers, thread locks, and advisory file locks (`quota_state.json`) so keys never pile onto a single quota bucket.
+- **Uses file-based handoff by default:** workers save drafts, datasets, screenshots, and full audit JSONs directly to disk (`out_path` / `out_json`) and return only compact summaries + `critico`/`alto` findings to the primary agent.
+- **Prevents Free Tier breakage automatically:** sanitizes unsupported JSON Schema constraints that cause `HTTP 400`, isolates per-key Gemini Files API uploads (`46h` TTL cache), guards `quota_state.json` against native `google_search` `429` exhaustion, and protects credentials & cloud metadata targets.
+- **Audits frontend apps without bloating vision tokens:** runs headless Playwright (`desktop` + `mobile`) locally for `0` LLM tokens, detects real mobile horizontal overflow using `documentElement.clientWidth`, captures console/HTTP/image failures, and optionally lets Gemini `lite` vision analyze the screenshots into a compact JSON verdict.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Agent["Primary Coding Agent (Antigravity / Claude / Codex)"]
+    MCP["gemini-offload-mcp MCP Server (stdio) + CLI"]
+    Quota["QuotaManager & FilesCache (file lock + Pacific midnight reset)"]
+    K1["Worker Lane Key 1 (Project A Free Tier)"]
+    K2["Worker Lane Key 2 (Project B Free Tier)"]
+    Web["Local Tools: Public Search APIs + Headless Playwright"]
+    Disk["File Handoff (out_path / audit.json / screenshots)"]
+
+    Agent -->|"Compact tool calls"| MCP
+    MCP --> Quota
+    Quota --> K1
+    Quota --> K2
+    MCP --> Web
+    K1 --> Disk
+    K2 --> Disk
+    Web --> Disk
+    Disk -->|"Small summary + critical/high findings"| Agent
+```
+
+---
+
+## Quickstart (MCP-First)
+
+### 1. Clone and install
+
+```bash
+git clone https://github.com/DataMagno/gemini-offload-mcp.git
+cd gemini-offload-mcp
+python3 -m venv .venv
+.venv/bin/pip install -e .
+```
+
+To also enable headless Playwright frontend auditing (`gemini_offload_inspect_web` / `gemini-offload web-audit`):
+
+```bash
+.venv/bin/pip install -e ".[web]"
+.venv/bin/playwright install chromium-headless-shell
+```
+
+### 2. Configure Gemini keys from 2 separate projects
+
+> [!IMPORTANT]
+> To actually **double** your daily Gemini Free Tier quota, create `GEMINI_API_KEY_1` and `GEMINI_API_KEY_2` in **two distinct Google Cloud / Google AI Studio projects** (quota is enforced per project).
+
+Save your keys to `~/.config/gemini-offload/.env` (recommended with `chmod 600` so they stay outside project folders) or `./.env`:
+
+```bash
+mkdir -p ~/.config/gemini-offload
+cp .env.example ~/.config/gemini-offload/.env
+chmod 600 ~/.config/gemini-offload/.env
+# Edit ~/.config/gemini-offload/.env and paste GEMINI_API_KEY_1 and GEMINI_API_KEY_2
+```
+
+Verify active keys and parallel distribution immediately:
+
+```bash
+.venv/bin/gemini-offload quota
+.venv/bin/gemini-offload list-models
+.venv/bin/gemini-offload smoke-test --tier lite --parallel
+```
+
+### 3. Register the MCP server (and optional Skill)
+
+Add `"gemini-offload"` to your MCP host config (for example `~/.gemini/config/mcp_config.json`, Claude Code, or Cursor — see [examples/mcp_config.example.json](examples/mcp_config.example.json)):
+
+```json
+{
+  "mcpServers": {
+    "gemini-offload": {
+      "command": "/ABSOLUTE/PATH/TO/gemini-offload-mcp/.venv/bin/python",
+      "args": ["-m", "gemini_offload.mcp_server"],
+      "env": {
+        "GEMINI_OFFLOAD_ENV_FILE": "/home/YOUR_USER/.config/gemini-offload/.env"
+      }
+    }
+  }
+}
+```
+
+Reload/restart your MCP host so it runs `list_tools()`. gemini-offload-mcp also watches `.env` modifications (`st_mtime_ns`) and reloads keys automatically without restarting the MCP process.
+
+To teach your agent *when* and *how* to orchestrate gemini-offload-mcp cleanly, install the companion skill:
+
+```bash
+# Global skill for Antigravity-compatible agents:
+mkdir -p ~/.gemini/config/skills/gemini-offload
+cp -r skills/gemini-offload/* ~/.gemini/config/skills/gemini-offload/
+```
+
+---
+
+## MCP Tools Reference
+
+| MCP Tool | Purpose | Token-Saving Behavior |
+| --- | --- | --- |
+| `gemini_offload_quota_status` | Daily quota balance (`America/Los_Angeles`) & tier guidance | Hides verbose `slots` array by default (`include_slots=False`, returning `slots_count` instead — ~90% smaller payload) |
+| `gemini_offload_list_models` | Checks active `strong` and `lite` models on Gemini API | Returns pool availability matrix |
+| `gemini_offload_list_roles` | Lists the 9 built-in specialized roles + aliases | Useful once per session if role names aren't cached |
+| `gemini_offload_run` | Single subagent with role, files, `urls`, `web_search`, and sanitized JSON schema | When `out_path` is set, writes file atomically and omits full text from return (`preview` + token counts only) |
+| `gemini_offload_batch` | Concurrent fan-out across `key1`/`key2` with `common_files`, `urls`, `web_search`, and per-task specs | Skips valid existing `out_path` targets when `resume=True`; returns compact per-task status summary |
+| `gemini_offload_review` | Cross-model `adversarial`, `blind`, `editorial`, or `security` review | Enforces `exclude_model`, writes full JSON to `out_json`, returns only severity counts and `critico`/`alto` findings |
+| `gemini_offload_web_search` | Concurrent public JSON search (MDN, Wikipedia EN/PT, DuckDuckGo, StackOverflow, GitHub, optional Brave) | Uses **0 Gemini tokens**; deduplicates and interleaves results across sources |
+| `gemini_offload_inspect_web` | Headless Playwright screenshots (`desktop` + `mobile`) + DOM/console/network telemetry + optional Gemini vision report | Collects DOM telemetry at **0 LLM tokens**; analyzes on `lite` by default and writes full `audit.json` + PNGs to `out_dir` |
+
+---
+
+## Built-in Roles (Canonical + Portuguese Aliases)
+
+Pass either English names or Portuguese aliases to `role`:
+
+| Canonical | Alias | Default Temp | Best Suited For |
+| --- | --- | --- | --- |
+| `researcher` | `pesquisador` | `0.25` | Technical/methodology research separating facts from inferences |
+| `architect` | `arquiteto` | `0.25` | System design, schemas, interfaces, batch task decomposition |
+| `writer` | `escritor` | `0.35` | Long-form docs, curriculum, exercises, structured datasets |
+| `reviewer` | `revisor` | `0.15` | Adversarial auditing with evidence and severity ratings |
+| `validator` | `validador` | `0.10` | Blind solving and strict consistency checks |
+| `refiner` | `refinador` | `0.20` | Surgical fixes and minimal patches for flagged defects |
+| `coder` | `codigo` | `0.20` | Code generation/analysis, edge cases, unit tests |
+| `extractor` | `extrator` | `0.10` | Faithful extraction from PDFs, images, logs, and URLs |
+| `free` | `livre` | `0.30` | Neutral agent controlled by your custom `system_instruction` |
+
+---
+
+## Frontend Auditing with Playwright (`gemini_offload_inspect_web`)
+
+Frontend bugs often cost primary agents huge amounts of vision tokens when loading multiple large screenshots directly into context. `gemini_offload_inspect_web` shifts that work to a hybrid flow:
+
+1. **Zero-token Playwright capture:** renders the target URL (including local dev servers like `http://localhost:5173`) in `desktop` (`1440×900`) and `mobile` (`390×844`) contexts, runs optional scripted actions (clicking tabs, filling QA login forms with `"secret": true`), and captures:
+   - True mobile horizontal overflow via `document.documentElement.clientWidth` vs `scrollWidth` (avoiding headless Chromium's zoomed `window.innerWidth` blind spot),
+   - Broken images (`complete && naturalWidth === 0`) and missing `alt` counts,
+   - Unlabeled interactive controls (`button`, `a[href]`, `input`, `select`, `textarea`),
+   - Browser `console` errors, uncaught `pageerror` exceptions, failed requests, and HTTP `>= 400` responses,
+   - Viewport and clipped full-page PNG screenshots + `telemetry.json`.
+2. **Low-cost multimodal vision verdict:** passes the PNGs + compact telemetry to Gemini (`tier="lite"` by default) structured against `WebAuditReport`, saving `audit.json` and returning only `veredito`, `telemetry_summary`, and `achados_criticos_altos`.
+
+Pass `analyze_with_gemini=False` (or `--no-gemini`) when you only want deterministic Playwright telemetry and screenshots at **0** Gemini API calls.
+
+---
+
+## CLI Usage
+
+Every MCP capability also has an equivalent terminal command (`gemini-offload --help`):
+
+```bash
+# Compact daily quota check (add --slots for full per-model breakdown)
+gemini-offload quota
+
+# Zero-token public web documentation search
+gemini-offload web-search --query "CSS flexbox gap" --max-results 6
+
+# Single agent using remote url_context + file handoff
+gemini-offload run --tier lite --urls https://www.python.org/ --out summary.md --prompt "Summarize this page."
+
+# Parallel batch across both API keys with automatic resume
+gemini-offload batch --manifest examples/batch-manifest.example.json
+
+# Cross-model adversarial audit excluding the writer model
+gemini-offload review --artifact out/module-01.json --mode adversarial --exclude-model gemini-4-hydrogen --out scratch/review.json
+
+# Headless Playwright + Gemini vision frontend audit
+gemini-offload web-audit --url http://127.0.0.1:5173 --actions-file examples/playwright-actions.example.json --tier lite
+```
+
+> [!NOTE]
+> Model names shown above (such as `gemini-4-hydrogen`) are illustrative defaults from `GEMINI_OFFLOAD_STRONG_MODELS` / `GEMINI_OFFLOAD_LITE_MODELS` and can be customized via `.env`.
+
+---
+
+## Real-World Free Tier Findings Built Into gemini-offload-mcp
+
+- **Nominal vs empirical `strong` budgets:** `GEMINI_OFFLOAD_STRONG_RPD=20` and `GEMINI_OFFLOAD_LITE_RPD=500` in [config.py](src/gemini_offload/config.py) are configurable nominal per-`(key, model)` slot caps tailored to Google AI Studio Free Tier projects. Empirically, Free Tier `strong` pools often hit daily `429` caps earlier — around **~90 combined calls/day** across 2 keys (~8–12/model/key) — whereas `lite` provides **~2,000 calls/day**. gemini-offload-mcp tracks real `429` cooldowns/exhaustion automatically and supports `allow_lite_fallback`.
+- **JSON Schema `400 INVALID_ARGUMENT` prevention:** Gemini Developer API rejects JSON Schemas containing constraints such as `minItems`, `maxItems`, `minimum`, `maximum`, `minLength`, `maxLength`, `minProperties`, `maxProperties`, or `additionalProperties` when state complexity overflows. `sanitize_json_schema()` strips unsupported keywords while carefully preserving user field names inside `properties` and `$defs` (even if your schema defines fields named `default`, `pattern`, or `minimum`).
+- **Web grounding realities:** Native `google_search` tool grounding currently returns `429 RESOURCE_EXHAUSTED` (quota `0`) on Free Tier keys, so gemini-offload-mcp intercepts `429` when `enable_google_search=True` without polluting normal slot quotas, while supporting native `url_context` for public URLs and local HTTP text fetch for loopback dev URLs.
+
+---
+
+## Security & Privacy
+
+gemini-offload-mcp includes defensive guardrails documented in [SECURITY.md](SECURITY.md):
+
+- **Credential attachment blocking:** refuses `.env`, `.env.*` (excluding templates), private keys (`.pem`, `.key`, `.p12`, `.pfx`, `id_rsa`, `id_ed25519`, etc.), `.git-credentials`, `.netrc`, `.npmrc`, `credentials.json`, `secrets.*`, `service-account*.json`, `.aws/credentials`, and `.kube/config` (checking both symlink names and resolved targets) *before* touching API clients or quota state.
+- **SSRF & metadata blocking:** blocks non-HTTP(S) schemes and cloud metadata endpoints (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `metadata.google.internal`, decimal/octal/hex/IPv4-mapped encodings) with single-lookup pinned-IP HTTP/HTTPS connections and Playwright DNS-checked route guards across redirects and sub-requests, while intentionally permitting loopback dev servers (`localhost`, `127.0.0.1`, `::1`).
+- **Secret masking in Playwright logs:** masks values in `telemetry.json` when `"secret": true` or when targeting password/token/secret selectors.
+
+---
+
+## Development & Tests
+
+```bash
+.venv/bin/pip install -e ".[dev,web]"
+.venv/bin/playwright install chromium-headless-shell
+.venv/bin/pytest -v tests
+```
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,27 @@
+{
+  "actions": [
+    {
+      "type": "fill",
+      "selector": "#email",
+      "value": "qa@example.com"
+    },
+    {
+      "type": "fill",
+      "selector": "#password",
+      "value": "REPLACE_WITH_QA_PASSWORD",
+      "secret": true
+    },
+    {
+      "type": "click",
+      "selector": "button[type='submit']"
+    },
+    {
+      "type": "wait_for",
+      "selector": "[data-testid='dashboard']"
+    },
+    {
+      "type": "wait_ms",
+      "value": "400"
+    }
+  ]
+}

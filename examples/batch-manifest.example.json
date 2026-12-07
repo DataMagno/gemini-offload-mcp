@@ -1,0 +1,20 @@
+{
+  "role": "writer",
+  "tier": "lite",
+  "resume": true,
+  "common_files": [
+    "docs/style-guide.md"
+  ],
+  "tasks": [
+    {
+      "id": "module-01",
+      "prompt": "Draft comprehensive documentation and exercises for Module 1 following docs/style-guide.md.",
+      "out_path": "out/module-01.json"
+    },
+    {
+      "id": "module-02",
+      "prompt": "Draft comprehensive documentation and exercises for Module 2 following docs/style-guide.md.",
+      "out_path": "out/module-02.json"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "gemini-offload": {
+      "command": "/path/to/gemini-offload-mcp/.venv/bin/python",
+      "args": [
+        "-m",
+        "gemini_offload.mcp_server"
+      ],
+      "env": {
+        "GEMINI_OFFLOAD_ENV_FILE": "/home/youruser/.config/gemini-offload/.env"
+      }
+    }
+  }
+}

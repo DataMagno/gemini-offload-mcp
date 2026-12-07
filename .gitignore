@@ -1,0 +1,22 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local caches & state
+.cache/
+.pytest_cache/
+*.log
+
+# Virtualenvs & build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
