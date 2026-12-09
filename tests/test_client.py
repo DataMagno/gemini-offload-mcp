@@ -256,3 +256,34 @@ def test_vertex_flag_file_error_guard_and_list_models(test_settings) -> None:
     strong_avail = {m["model"]: m["available"] for m in res["strong_configured"]}
     assert strong_avail["gemini-4-hydrogen"] is True
     assert strong_avail["gemini-3.6-flash"] is False
+
+
+def test_400_api_key_invalid_invalidates_bad_key_and_rotates(test_settings) -> None:
+    seen: list[str] = []
+
+    def handler(key_tag: str, model: str, contents, config):
+        del model, contents, config
+        seen.append(key_tag)
+        if key_tag == "key2":
+            raise _api_error(400, "API key not valid. Please pass a valid API key. API_KEY_INVALID", "INVALID_ARGUMENT")
+        return SimpleNamespace(
+            text="GOOD_KEY_OK",
+            parsed=None,
+            usage_metadata=SimpleNamespace(prompt_token_count=8, candidates_token_count=4),
+        )
+
+    qm = QuotaManager(test_settings, sleep_fn=lambda _: None)
+    router = GeminiRouter(
+        settings=test_settings,
+        quota=qm,
+        files_cache=FilesCache(test_settings.files_cache_path, sleep_fn=lambda _: None),
+        client_factory=lambda k: FakeClient("key1" if k.endswith("0001") else "key2", handler),
+        sleep_fn=lambda _: None,
+    )
+    resp = router.generate(tier="lite", contents_builder=lambda _c, _k: "ping")
+    assert resp.text == "GOOD_KEY_OK"
+    assert resp.key_id == "key1"
+    assert seen == ["key2", "key1"]
+    status = qm.get_status()
+    k2_row = next(k for k in status["keys_configured"] if k["key_id"] == "key2")
+    assert k2_row["invalid_today"] is True

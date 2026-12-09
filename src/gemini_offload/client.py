@@ -195,9 +195,11 @@ def _is_file_error(code: int | None, message: str) -> bool:
 
 
 def _is_invalid_key_error(code: int | None, message: str) -> bool:
+    low = message.lower()
+    if code == 400:
+        return any(tok in low for tok in ("api_key_invalid", "api key not valid", "invalid api key", "api key expired"))
     if code not in (401, 403):
         return False
-    low = message.lower()
     return any(tok in low for tok in ("api key", "api_key_invalid", "invalid authentication", "unauthenticated"))
 
 
