@@ -18,6 +18,8 @@ from gemini_offload.agents import GeminiAgentPool
 from gemini_offload.web_tools import (
     ViewportSpec,
     WebActionSpec,
+    _PinnedHTTPSConnection,
+    _PinnedHTTPSHandler,
     _SafeRedirectHandler,
     _create_validated_connection,
     _playwright_route_guard,
@@ -143,6 +145,31 @@ def test_dns_rebinding_blocked_in_pinned_connection_and_playwright_guard(monkeyp
     _playwright_route_guard(fake_route)
     assert aborted == ["blockedbyclient"]
     assert continued == []
+
+
+def test_pinned_https_handler_forwards_only_supported_check_hostname(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: Python 3.12 dropped HTTPSHandler._check_hostname and the connection kwarg."""
+    captured: dict[str, object] = {}
+
+    def fake_do_open(_self, http_class, req, **kwargs):
+        captured["class"] = http_class
+        captured["kwargs"] = kwargs
+        return SimpleNamespace()
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "do_open", fake_do_open)
+    handler = _PinnedHTTPSHandler()
+
+    handler.https_open(urllib.request.Request("https://example.com/"))
+
+    assert captured["class"] is _PinnedHTTPSConnection
+    kwargs = captured["kwargs"]
+    assert kwargs["context"] is handler._context
+    if _PinnedHTTPSHandler._FORWARDS_CHECK_HOSTNAME:
+        assert "check_hostname" in kwargs
+    else:
+        assert "check_hostname" not in kwargs
 
 
 def test_fetch_url_text_html_gzip_binary_and_redirect_ssrf() -> None:

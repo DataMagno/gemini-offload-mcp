@@ -5,6 +5,7 @@ import concurrent.futures
 import gzip
 import html
 import http.client
+import inspect
 import ipaddress
 import json
 import logging
@@ -293,13 +294,23 @@ class _PinnedHTTPHandler(urllib.request.HTTPHandler):
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """HTTPS handler that keeps the validated-DNS connection class.
+
+    Python 3.12 dropped ``check_hostname`` from ``http.client.HTTPSConnection``
+    (``urllib.request.HTTPSHandler`` no longer keeps ``_check_hostname`` and the
+    setting lives only on the SSL context), so the keyword is forwarded only on
+    interpreters that still accept it. The context already carries the policy.
+    """
+
+    _FORWARDS_CHECK_HOSTNAME = "check_hostname" in inspect.signature(
+        http.client.HTTPSConnection.__init__
+    ).parameters
+
     def https_open(self, req):
-        return self.do_open(
-            _PinnedHTTPSConnection,
-            req,
-            context=self._context,
-            check_hostname=self._check_hostname,
-        )
+        kwargs: dict[str, Any] = {"context": self._context}
+        if self._FORWARDS_CHECK_HOSTNAME:
+            kwargs["check_hostname"] = getattr(self, "_check_hostname", None)
+        return self.do_open(_PinnedHTTPSConnection, req, **kwargs)
 
 
 _SAFE_OPENER = urllib.request.build_opener(
