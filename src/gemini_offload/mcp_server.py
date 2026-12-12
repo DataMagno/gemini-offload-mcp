@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover - fallback mcp 1.x
 
 from .agents import BatchTaskSpec, GeminiAgentPool, list_roles
 from .config import Settings, resolve_candidate_env_paths
+from .image import ImageService
 from .web_tools import ViewportSpec, WebActionSpec, search_web_public
 
 
@@ -86,6 +87,22 @@ def _get_pool() -> GeminiAgentPool:
                 len(_SETTINGS.keys),
             )
         return _POOL
+
+
+_IMAGE_LOCK = threading.Lock()
+_IMAGE_SERVICE: ImageService | None = None
+_IMAGE_POOL_MARK: int | None = None
+
+
+def _get_image_service() -> ImageService:
+    """Build (or rebuild, after a config reload) the image pipeline bound to the current pool."""
+    global _IMAGE_SERVICE, _IMAGE_POOL_MARK
+    pool = _get_pool()
+    with _IMAGE_LOCK:
+        if _IMAGE_SERVICE is None or _IMAGE_POOL_MARK != id(pool):
+            _IMAGE_SERVICE = ImageService(settings=pool.settings, run_agent=pool.run_agent)
+            _IMAGE_POOL_MARK = id(pool)
+        return _IMAGE_SERVICE
 
 
 mcp = MCPServer("gemini-offload")
@@ -287,6 +304,51 @@ def gemini_offload_inspect_web(
             ignore_https_errors=ignore_https_errors,
         )
     )
+
+
+@mcp.tool()
+def gemini_offload_image_draft(
+    brief: str,
+    aspect: str = "3:4",
+    count: int | None = None,
+    notes: str = "",
+) -> str:
+    """Plan a brief and generate cheap FLUX drafts plus a self-contained gallery.html where the pick is made.
+
+    Drafting never consumes the paid agy bucket. If the brief is missing a subject, style, or
+    framing, nothing is generated and ready=false comes back with the questions to ask.
+    """
+    return _dump(_get_image_service().draft(brief=brief, aspect=aspect, count=count, notes=notes))
+
+
+@mcp.tool()
+def gemini_offload_image_render(
+    decision: dict[str, Any] | str,
+    batch_id: str | None = None,
+    aspect: str | None = None,
+    max_retries: int | None = None,
+) -> str:
+    """Apply the gallery decision: keep a draft for free, or render the picked one with agy under a 5% budget block."""
+    return _dump(
+        _get_image_service().render(
+            decision=decision,
+            batch_id=batch_id,
+            aspect=aspect,
+            max_retries=max_retries,
+        )
+    )
+
+
+@mcp.tool()
+def gemini_offload_image_quota() -> str:
+    """Return the image budget: bucket remaining, block used, paused state, next checkpoint, and daily counters."""
+    return _dump(_get_image_service().quota())
+
+
+@mcp.tool()
+def gemini_offload_image_resume(confirm: bool = False) -> str:
+    """Release the next 5% block after the user explicitly approves more paid images."""
+    return _dump(_get_image_service().resume(confirm=confirm))
 
 
 def main() -> None:

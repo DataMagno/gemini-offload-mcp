@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Image pipeline (draft → pick → render)**: `gemini_offload_image_draft`, `gemini_offload_image_render`, `gemini_offload_image_quota`, and `gemini_offload_image_resume` (plus `gemini-offload image draft|render|quota|resume`). A `lite` Gemini planner turns the brief into distinct variations, FLUX-1-schnell produces cheap square drafts with a self-contained `gallery.html`, and the picked draft is rendered with the Antigravity CLI (`agy`). Paid renders are bracketed by `agy usage --json` reads and pause every 5% of the account bucket, with a vision review, at most one paid retry, an exclusive render lock, orphan-render reconciliation, and a JSONL audit ledger. Drafts never consume the paid bucket.
 - Unlimited `.env` key discovery (`GEMINI_API_KEY`, `GEMINI_API_KEY_1..N`, `GEMINI_API_KEY_<NAME>`, and `GEMINI_API_KEYS` / `GEMINI_OFFLOAD_API_KEYS`) preserving `.env` declaration order.
 - Live zero-restart `.env` hot-reload reconciliation for key additions, secret replacements, and removals, plus hash-based quota migration (`key_hash` and persistent `key_registry`).
 - Newest-first rotation priority (`GEMINI_OFFLOAD_KEY_ORDER=newest_first` by default, or `oldest_first`), RPM burst spill-over protection, dynamic newest-first batch worker ranking, and N-key scaled `free_tier_guidance`.

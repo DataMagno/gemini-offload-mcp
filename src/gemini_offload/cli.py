@@ -192,7 +192,63 @@ def build_parser() -> argparse.ArgumentParser:
     p_wa.add_argument("--exclude-model")
     p_wa.add_argument("--ignore-https-errors", action="store_true")
 
+    p_img = sub.add_parser("image", help="Draft with FLUX, pick in a gallery, render with agy under a 5%% budget block.")
+    img_sub = p_img.add_subparsers(dest="image_command", required=True)
+
+    p_img_draft = img_sub.add_parser("draft", help="Plan the brief and generate cheap drafts + gallery.html.")
+    p_img_draft.add_argument("--brief", help="Inline brief text.")
+    p_img_draft.add_argument("--brief-file", help="Read the brief from a UTF-8 file.")
+    p_img_draft.add_argument("--aspect", default="3:4")
+    p_img_draft.add_argument("--count", type=int)
+    p_img_draft.add_argument("--notes", default="")
+
+    p_img_render = img_sub.add_parser("render", help="Apply a gallery decision: keep a draft or render it with agy.")
+    p_img_render.add_argument("--decision", help="Inline JSON decision copied from the gallery.")
+    p_img_render.add_argument("--decision-file", help="Read the decision JSON from a file.")
+    p_img_render.add_argument("--batch-id")
+    p_img_render.add_argument("--aspect")
+    p_img_render.add_argument("--max-retries", type=int)
+
+    img_sub.add_parser("quota", help="Show the image budget, bucket remaining, and pause state.")
+
+    p_img_resume = img_sub.add_parser("resume", help="Release the next 5%% block after explicit approval.")
+    p_img_resume.add_argument("--confirm", action="store_true")
+
     return parser
+
+
+def _run_image_command(args: argparse.Namespace, pool: GeminiAgentPool) -> int:
+    """Dispatch the `image` subcommands against a short-lived service bound to the CLI pool."""
+    from .image import ImageService
+
+    service = ImageService(settings=pool.settings, run_agent=pool.run_agent)
+    command = args.image_command
+    if command == "draft":
+        brief = _read_text_arg(args.brief, args.brief_file, "Brief")
+        if not brief:
+            raise ValueError("Provide --brief or --brief-file.")
+        _print_json(service.draft(brief=brief, aspect=args.aspect, count=args.count, notes=args.notes))
+        return 0
+    if command == "render":
+        raw = _read_text_arg(args.decision, args.decision_file, "Decision")
+        if not raw:
+            raise ValueError("Provide --decision or --decision-file.")
+        decision = json.loads(raw)
+        result = service.render(
+            decision=decision,
+            batch_id=args.batch_id,
+            aspect=args.aspect,
+            max_retries=args.max_retries,
+        )
+        _print_json(result)
+        return 0 if result.get("ok") else 1
+    if command == "quota":
+        _print_json(service.quota())
+        return 0
+    if command == "resume":
+        _print_json(service.resume(confirm=args.confirm))
+        return 0
+    raise ValueError(f"Unknown image command: {command}")
 
 
 def main(argv: Sequence[str] | None = None, pool: GeminiAgentPool | None = None) -> int:
@@ -361,6 +417,8 @@ def main(argv: Sequence[str] | None = None, pool: GeminiAgentPool | None = None)
                 )
             )
             return 0
+        if args.command == "image":
+            return _run_image_command(args, pool)
     except Exception as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1

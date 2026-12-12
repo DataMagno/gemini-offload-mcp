@@ -5,7 +5,7 @@ import hashlib
 import os
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Sequence
 
@@ -46,6 +46,31 @@ class ApiKeyConfig:
 
 
 @dataclass(frozen=True)
+class ImageSettings:
+    """Configuration for the draft -> pick -> render image pipeline."""
+
+    image_dir: Path | None = None
+    agy_bin: str = "agy"
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = field(default="", repr=False)
+    flux_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    flux_steps: int = 4
+    draft_count: int = 20
+    block_fraction: float = 0.05
+    min_remaining: float = 0.02
+    bucket_id: str = "gemini-weekly"
+    timeout_sec: float = 300.0
+    review: bool = True
+    notify_cmd: str = ""
+    max_retries: int = 1
+
+    @property
+    def flux_enabled(self) -> bool:
+        """Drafting needs both Cloudflare credentials; without them only agy is usable."""
+        return bool(self.cloudflare_account_id and self.cloudflare_api_token)
+
+
+@dataclass(frozen=True)
 class Settings:
     """Resolved runtime configuration for gemini-offload-mcp."""
 
@@ -61,14 +86,23 @@ class Settings:
     min_interval_sec: float = 2.0
     max_retries: int = 6
     request_timeout_sec: float = 240.0
+    image: ImageSettings = field(default_factory=ImageSettings)
     quota_state_path: Path = field(init=False)
     files_cache_path: Path = field(init=False)
     log_path: Path = field(init=False)
+    image_budget_path: Path = field(init=False)
+    image_ledger_path: Path = field(init=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "quota_state_path", self.cache_dir / "quota_state.json")
         object.__setattr__(self, "files_cache_path", self.cache_dir / "files_cache.json")
         object.__setattr__(self, "log_path", self.cache_dir / "gemini-offload.log")
+        image = self.image
+        if image.image_dir is None:
+            image = replace(image, image_dir=self.cache_dir / "images")
+        object.__setattr__(self, "image", image)
+        object.__setattr__(self, "image_budget_path", self.cache_dir / "image_budget.json")
+        object.__setattr__(self, "image_ledger_path", image.image_dir / "ledger.jsonl")
 
     def models_for_tier(self, tier: str) -> tuple[str, ...]:
         if tier == "strong":
@@ -136,6 +170,7 @@ class Settings:
                 else default_retries
             ),
             request_timeout_sec=_parse_float_env("GEMINI_OFFLOAD_REQUEST_TIMEOUT_SEC", 240.0, minimum=5.0),
+            image=_parse_image_settings(resolved_cache),
         )
 
 
@@ -323,6 +358,32 @@ def collect_api_keys_from_environ() -> list[str]:
 def _build_key_config(key_id: str, value: str, source: str = "") -> ApiKeyConfig:
     fp = f"...{value[-4:]}" if len(value) >= 8 else "***"
     return ApiKeyConfig(key_id=key_id, value=value, fingerprint=fp, source=source)
+
+
+def _parse_image_settings(cache_dir: Path) -> ImageSettings:
+    """Parse the optional image pipeline env vars; every one has a working default."""
+    raw_dir = os.environ.get("GEMINI_OFFLOAD_IMAGE_DIR", "").strip()
+    image_dir = Path(raw_dir).expanduser().resolve() if raw_dir else (cache_dir / "images")
+    review = _parse_optional_bool_env("GEMINI_OFFLOAD_IMAGE_REVIEW")
+    return ImageSettings(
+        image_dir=image_dir,
+        agy_bin=os.environ.get("GEMINI_OFFLOAD_AGY_BIN", "").strip() or "agy",
+        cloudflare_account_id=os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip(),
+        cloudflare_api_token=os.environ.get("CLOUDFLARE_API_TOKEN", "").strip(),
+        flux_model=(
+            os.environ.get("GEMINI_OFFLOAD_FLUX_MODEL", "").strip()
+            or "@cf/black-forest-labs/flux-1-schnell"
+        ),
+        flux_steps=min(8, _parse_int_env("GEMINI_OFFLOAD_FLUX_STEPS", 4, minimum=1)),
+        draft_count=min(24, _parse_int_env("GEMINI_OFFLOAD_IMAGE_DRAFT_COUNT", 20, minimum=6)),
+        block_fraction=_parse_float_env("GEMINI_OFFLOAD_IMAGE_BLOCK_FRACTION", 0.05, minimum=0.01),
+        min_remaining=_parse_float_env("GEMINI_OFFLOAD_IMAGE_MIN_REMAINING", 0.02, minimum=0.0),
+        bucket_id=os.environ.get("GEMINI_OFFLOAD_IMAGE_BUCKET", "").strip() or "gemini-weekly",
+        timeout_sec=_parse_float_env("GEMINI_OFFLOAD_IMAGE_TIMEOUT_SEC", 300.0, minimum=30.0),
+        review=True if review is None else review,
+        notify_cmd=os.environ.get("GEMINI_OFFLOAD_IMAGE_NOTIFY_CMD", "").strip(),
+        max_retries=min(3, _parse_int_env("GEMINI_OFFLOAD_IMAGE_MAX_RETRIES", 1, minimum=0)),
+    )
 
 
 def _parse_key_order_env(name: str) -> Literal["newest_first", "oldest_first"]:

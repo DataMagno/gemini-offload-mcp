@@ -41,6 +41,10 @@ def test_mcp_stdio_tools_roles_and_hot_reload(tmp_path: Path) -> None:
                         "gemini_offload_review",
                         "gemini_offload_web_search",
                         "gemini_offload_inspect_web",
+                        "gemini_offload_image_draft",
+                        "gemini_offload_image_render",
+                        "gemini_offload_image_quota",
+                        "gemini_offload_image_resume",
                     ]
                 )
                 assert names == expected
@@ -64,6 +68,13 @@ def test_mcp_stdio_tools_roles_and_hot_reload(tmp_path: Path) -> None:
                 assert "slots" not in q1
                 assert q1["slots_count"] == 0
                 assert "free_tier_guidance" in q1
+
+                img_q = json.loads((await session.call_tool("gemini_offload_image_quota", {})).content[0].text)
+                assert img_q["ok"] is True
+                assert img_q["paused"] is False
+                assert "block_used" in img_q and "bucket" in img_q
+                # PATH is empty, so the agy probe must fail closed instead of crashing the server.
+                assert img_q["bucket"]["ok"] is False
 
                 env_file.write_text(
                     "GEMINI_API_KEY_1=TEST_MCP_HOTRELOAD_KEY_001\n"

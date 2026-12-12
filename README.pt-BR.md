@@ -129,6 +129,42 @@ cp -r skills/gemini-offload/* ~/.gemini/config/skills/gemini-offload/
 | `gemini_offload_review` | Revisão cruzada `adversarial`, `blind`, `editorial` ou `security` | Exige modelo diferente (`exclude_model`), grava `out_json` e retorna só contagens + `critico`/`alto` |
 | `gemini_offload_web_search` | Busca técnica concorrente em MDN, Wikipedia EN/PT, DDG, StackOverflow e GitHub (+ Brave opcional) | **0 tokens Gemini**; deduplica e intercala fontes |
 | `gemini_offload_inspect_web` | Captura Playwright (`desktop` + `mobile`) + telemetria DOM/console/rede + análise visual Gemini | Coleta Playwright com **0 tokens LLM**; por padrão analisa no tier `lite` e grava `audit.json` + PNGs |
+| `gemini_offload_image_draft` | Planeja o brief com Gemini `lite` e gera rascunhos baratos no FLUX-1-schnell + `gallery.html` autocontido | **0 cota do Antigravity**: rascunho roda na Cloudflare Workers AI; brief vago volta `ready=false` com perguntas e não gera nada |
+| `gemini_offload_image_render` | Aplica a decisão da galeria: `keep` copia de graça, `agy` renderiza a escolhida no CLI do Antigravity | Mede o bucket real do `agy` antes/depois e pausa quando o bloco acumulado cruza 5% |
+| `gemini_offload_image_quota` | Orçamento de imagem: bucket restante, bloco usado, pausa, próximo checkpoint, contadores do dia | Só leitura para o portão: roda apenas `agy usage --json`, nunca um render pago |
+| `gemini_offload_image_resume` | Libera o próximo bloco de 5% após `confirm=true` explícito | Relê o bucket e recusa quando está abaixo do piso de segurança |
+
+---
+
+## Geração de Imagem (`rascunho → escolha → render`)
+
+Dois níveis de custo, para o caro só acontecer na imagem que uma pessoa escolheu:
+
+1. **`gemini_offload_image_draft`** — um planejador Gemini `lite` transforma o brief em plano estruturado com N variações realmente distintas (composição, paleta, iluminação, ângulo, lente). Cada uma vira um rascunho barato no FLUX-1-schnell (Cloudflare Workers AI), salvo em `<cache_dir>/images/<batch>/drafts/`, junto de um único `gallery.html` autocontido (imagens embutidas em base64).
+2. **Escolha na galeria** — os botões copiam um JSON de decisão: `{"keep":7}`, `{"agy":12}` ou `{"agy":12,"correction":"..."}`. Sem servidor, sem porta, sem auth.
+3. **`gemini_offload_image_render`** — `keep` copia o rascunho para `final/` (custo zero); `agy` chama o CLI do Antigravity na escolhida, mede a queda real do bucket via `agy usage --json` e revisa o resultado com visão Gemini (mãos/anatomia, texto inventado, marca d'água, borda, corte, fidelidade ao brief). Reprovação ganha no máximo uma nova tentativa, que também paga cota.
+
+**A regra dos 5%.** Todo render pago é cercado por duas leituras do bucket `gemini-weekly`. A queda acumulada forma um bloco; quando atinge `GEMINI_OFFLOAD_IMAGE_BLOCK_FRACTION` (5% por padrão) o pipeline devolve `gerado_e_pausado`, dispara o hook opcional `GEMINI_OFFLOAD_IMAGE_NOTIFY_CMD` e recusa novos renders pagos até `gemini_offload_image_resume(confirm=true)` liberar o próximo bloco. Todo o render pago (portão → spawn → medição → commit) segura um lock de arquivo exclusivo, então duas sessões MCP ou um CLI concorrente nunca gastam o mesmo bloco duas vezes.
+
+> O FLUX-1-schnell aceita só `prompt` e `steps` — sem largura/altura. Os rascunhos são quadrados e servem para escolher composição; a proporção pedida é aplicada no render do `agy`. Por isso o `keep` devolve o rascunho quadrado.
+
+Configuração (tudo opcional):
+
+| Env | Padrão | Para quê |
+| --- | --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | — | Habilitam rascunhos baratos (sem eles, só o render com `agy`) |
+| `GEMINI_OFFLOAD_AGY_BIN` | `agy` (do `PATH`) | Binário do CLI do Antigravity |
+| `GEMINI_OFFLOAD_IMAGE_DIR` | `<cache_dir>/images` | Onde ficam lotes, rascunhos, finais e o ledger |
+| `GEMINI_OFFLOAD_IMAGE_DRAFT_COUNT` | `20` (6–24) | Rascunhos por lote |
+| `GEMINI_OFFLOAD_IMAGE_BLOCK_FRACTION` | `0.05` | Tamanho do bloco antes de pausar |
+| `GEMINI_OFFLOAD_IMAGE_MIN_REMAINING` | `0.02` | Piso de segurança: recusa começar abaixo dele |
+| `GEMINI_OFFLOAD_IMAGE_BUCKET` | `gemini-weekly` | Qual bucket do `agy usage` conta |
+| `GEMINI_OFFLOAD_IMAGE_TIMEOUT_SEC` | `300` | Teto de tempo por render do `agy` |
+| `GEMINI_OFFLOAD_IMAGE_REVIEW` | `true` | Revisão visual Gemini após cada render pago |
+| `GEMINI_OFFLOAD_IMAGE_MAX_RETRIES` | `1` | Tentativas pagas extras após revisão reprovada |
+| `GEMINI_OFFLOAD_IMAGE_NOTIFY_CMD` | — | Hook executado na pausa (payload no stdin) |
+| `GEMINI_OFFLOAD_FLUX_MODEL` | `@cf/black-forest-labs/flux-1-schnell` | Modelo de rascunho |
+| `GEMINI_OFFLOAD_FLUX_STEPS` | `4` (máx 8) | Passos de difusão |
 
 ---
 
@@ -177,7 +213,7 @@ Consulte [SECURITY.md](SECURITY.md) para detalhes completos sobre:
 ## Notas Reais de Cota e Uso via CLI
 
 - **Limites nominais vs empíricos:** `GEMINI_OFFLOAD_STRONG_RPD=20` e `GEMINI_OFFLOAD_LITE_RPD=500` em [config.py](src/gemini_offload/config.py) são tetos nominais ajustáveis por `.env` conforme seu projeto no Google AI Studio; na prática do Free Tier, o pool `strong` costuma atingir `429` diário perto de **~90 chamadas totais** nas 2 chaves (~8–12 por modelo/chave), enquanto o `lite` entrega ~2.000/dia.
-- **Comandos CLI úteis:** além do MCP, você pode rodar `.venv/bin/gemini-offload quota`, `web-search`, `run`, `batch`, `review --exclude-model <modelo>` (usando qualquer ID configurado em `GEMINI_OFFLOAD_STRONG_MODELS` / `GEMINI_OFFLOAD_LITE_MODELS`) e `web-audit`.
+- **Comandos CLI úteis:** além do MCP, você pode rodar `.venv/bin/gemini-offload quota`, `web-search`, `run`, `batch`, `review --exclude-model <modelo>` (usando qualquer ID configurado em `GEMINI_OFFLOAD_STRONG_MODELS` / `GEMINI_OFFLOAD_LITE_MODELS`), `web-audit` e o pipeline de imagem `image draft|render|quota|resume`.
 
 ---
 

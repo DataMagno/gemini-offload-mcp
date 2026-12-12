@@ -130,6 +130,42 @@ cp -r skills/gemini-offload/* ~/.gemini/config/skills/gemini-offload/
 | `gemini_offload_review` | Cross-model `adversarial`, `blind`, `editorial`, or `security` review | Enforces `exclude_model`, writes full JSON to `out_json`, returns only severity counts and `critico`/`alto` findings |
 | `gemini_offload_web_search` | Concurrent public JSON search (MDN, Wikipedia EN/PT, DuckDuckGo, StackOverflow, GitHub, optional Brave) | Uses **0 Gemini tokens**; deduplicates and interleaves results across sources |
 | `gemini_offload_inspect_web` | Headless Playwright screenshots (`desktop` + `mobile`) + DOM/console/network telemetry + optional Gemini vision report | Collects DOM telemetry at **0 LLM tokens**; analyzes on `lite` by default and writes full `audit.json` + PNGs to `out_dir` |
+| `gemini_offload_image_draft` | Plans the brief with Gemini `lite` and generates cheap FLUX-1-schnell drafts plus a self-contained `gallery.html` | **0 Antigravity quota**: drafting runs on Cloudflare Workers AI; a vague brief returns `ready=false` with questions and generates nothing |
+| `gemini_offload_image_render` | Applies the gallery decision: `keep` copies a draft for free, `agy` renders the pick with the Antigravity CLI | Measures the real `agy` bucket before/after and pauses when the accumulated block crosses 5% |
+| `gemini_offload_image_quota` | Image budget: bucket remaining, block used, paused state, next checkpoint, daily counters | Read-only for the gate: it only runs `agy usage --json`, never a paid render |
+| `gemini_offload_image_resume` | Releases the next 5% block after an explicit `confirm=true` | Re-reads the bucket and refuses when it is below the safety floor |
+
+---
+
+## Image Generation (`draft → pick → render`)
+
+Two cost tiers keep expensive generation for the image a person actually picked:
+
+1. **`gemini_offload_image_draft`** — a `lite` Gemini planner turns the brief into a structured plan with N genuinely distinct prompt variations (composition, palette, lighting, angle, lens). Each one becomes a cheap FLUX-1-schnell draft on Cloudflare Workers AI, saved under `<cache_dir>/images/<batch>/drafts/`, together with a single self-contained `gallery.html` (images inlined as base64).
+2. **Pick in the gallery** — the buttons copy a JSON decision to the clipboard: `{"keep":7}`, `{"agy":12}`, or `{"agy":12,"correction":"..."}`. No server, no port, no auth.
+3. **`gemini_offload_image_render`** — `keep` copies that draft to `final/` (zero cost); `agy` calls the Antigravity CLI on the chosen draft, measures the real account bucket drop via `agy usage --json`, and reviews the result with Gemini vision (deformed hands, invented text, watermark, border, crop, fidelity to the brief). A rejection gets at most one retry, which also pays quota.
+
+**The 5% rule.** Every paid render is bracketed by two reads of the `gemini-weekly` bucket. The accumulated drop is a block; when it reaches `GEMINI_OFFLOAD_IMAGE_BLOCK_FRACTION` (5% by default) the pipeline returns `gerado_e_pausado`, fires the optional `GEMINI_OFFLOAD_IMAGE_NOTIFY_CMD` hook, and refuses further paid renders until `gemini_offload_image_resume(confirm=true)` releases the next block. The whole paid render (gate → spawn → measure → commit) holds an exclusive file lock, so two MCP sessions or a concurrent CLI can never spend the same block twice.
+
+> FLUX-1-schnell accepts only `prompt` and `steps` — no width/height. Drafts are square and exist to choose composition; the requested aspect ratio is applied in the `agy` render. `keep` therefore returns the square draft.
+
+Configuration (all optional):
+
+| Env | Default | Purpose |
+| --- | --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | — | Enable cheap drafts (without them, only `agy` renders work) |
+| `GEMINI_OFFLOAD_AGY_BIN` | `agy` (from `PATH`) | Antigravity CLI binary |
+| `GEMINI_OFFLOAD_IMAGE_DIR` | `<cache_dir>/images` | Where batches, drafts, finals, and the ledger live |
+| `GEMINI_OFFLOAD_IMAGE_DRAFT_COUNT` | `20` (clamped 6–24) | Drafts per batch |
+| `GEMINI_OFFLOAD_IMAGE_BLOCK_FRACTION` | `0.05` | Block size before pausing |
+| `GEMINI_OFFLOAD_IMAGE_MIN_REMAINING` | `0.02` | Safety floor: refuse to start below it |
+| `GEMINI_OFFLOAD_IMAGE_BUCKET` | `gemini-weekly` | Which `agy usage` bucket counts |
+| `GEMINI_OFFLOAD_IMAGE_TIMEOUT_SEC` | `300` | Hard timeout for one `agy` render |
+| `GEMINI_OFFLOAD_IMAGE_REVIEW` | `true` | Gemini vision review after each paid render |
+| `GEMINI_OFFLOAD_IMAGE_MAX_RETRIES` | `1` | Extra paid attempts after a rejected review |
+| `GEMINI_OFFLOAD_IMAGE_NOTIFY_CMD` | — | Hook run when the pipeline pauses (payload on stdin) |
+| `GEMINI_OFFLOAD_FLUX_MODEL` | `@cf/black-forest-labs/flux-1-schnell` | Draft model |
+| `GEMINI_OFFLOAD_FLUX_STEPS` | `4` (max 8) | Diffusion steps |
 
 ---
 
@@ -189,6 +225,12 @@ gemini-offload review --artifact out/module-01.json --mode adversarial --exclude
 
 # Headless Playwright + Gemini vision frontend audit
 gemini-offload web-audit --url http://127.0.0.1:5173 --actions-file examples/playwright-actions.example.json --tier lite
+
+# Image pipeline: cheap drafts, pick in the gallery, one paid render
+gemini-offload image draft --brief "a hooded traveler on a cliff at dusk, painterly" --aspect 3:4 --count 20
+gemini-offload image render --decision '{"agy":12,"correction":"warmer sunset light"}'
+gemini-offload image quota
+gemini-offload image resume --confirm
 ```
 
 > [!NOTE]
