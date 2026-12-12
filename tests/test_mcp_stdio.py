@@ -21,6 +21,7 @@ def test_mcp_stdio_tools_roles_and_hot_reload(tmp_path: Path) -> None:
             args=["-m", "gemini_offload.mcp_server"],
             env={
                 "PATH": "",
+                "HOME": str(tmp_path / "home"),
                 "GEMINI_OFFLOAD_CACHE_DIR": str(cache_dir),
                 "GEMINI_OFFLOAD_ENV_FILE": str(env_file),
             },
@@ -73,7 +74,7 @@ def test_mcp_stdio_tools_roles_and_hot_reload(tmp_path: Path) -> None:
                 assert img_q["ok"] is True
                 assert img_q["paused"] is False
                 assert "block_used" in img_q and "bucket" in img_q
-                # PATH is empty, so the agy probe must fail closed instead of crashing the server.
+                # No agy on PATH nor under HOME, so the probe must fail closed instead of crashing.
                 assert img_q["bucket"]["ok"] is False
 
                 env_file.write_text(
