@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -358,6 +359,26 @@ def collect_api_keys_from_environ() -> list[str]:
 def _build_key_config(key_id: str, value: str, source: str = "") -> ApiKeyConfig:
     fp = f"...{value[-4:]}" if len(value) >= 8 else "***"
     return ApiKeyConfig(key_id=key_id, value=value, fingerprint=fp, source=source)
+
+
+def resolve_executable(value: str) -> str:
+    """Resolve a command name, falling back to ``~/.local/bin`` (common on headless hosts).
+
+    MCP servers and systemd units usually start with a minimal ``PATH``, so a bare
+    ``agy`` is not found even though the binary is installed for the user.
+    """
+    if not value:
+        return value
+    expanded = os.path.expanduser(value)
+    if os.sep in expanded:
+        return expanded
+    found = shutil.which(expanded)
+    if found:
+        return found
+    fallback = Path.home() / ".local" / "bin" / expanded
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return expanded
 
 
 def _parse_image_settings(cache_dir: Path) -> ImageSettings:

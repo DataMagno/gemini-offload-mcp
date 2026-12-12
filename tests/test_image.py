@@ -574,3 +574,18 @@ def test_corrupt_state_pauses_instead_of_raising(tmp_path: Path) -> None:
     assert state["paused_reason"] == "corrupt"
     assert budget.begin()["allowed"] is False
     assert budget.resume(confirm=True)["paused"] is False
+
+
+def test_resolve_executable_falls_back_to_local_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gemini_offload.config import resolve_executable
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert resolve_executable("agy") == "agy"
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    fake = local_bin / "agy"
+    fake.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake.chmod(0o755)
+    assert resolve_executable("agy") == str(fake)
+    assert resolve_executable("/opt/custom/agy") == "/opt/custom/agy"

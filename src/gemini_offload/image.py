@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from ._fs import atomic_write_json, atomic_write_text, file_lock
-from .config import Settings
+from .config import Settings, resolve_executable
 from .image_budget import ImageBudget, UsageSnapshot
 
 logger = logging.getLogger("gemini_offload.image")
@@ -934,7 +934,7 @@ document.addEventListener('click', async (event) => {{
     # ------------------------------------------------------------------ agy
     def _default_agy(self, prompt: str, out_dir: Path, timeout: float) -> dict[str, Any]:
         cmd = [
-            self.image.agy_bin,
+            resolve_executable(self.image.agy_bin),
             "--add-dir",
             str(out_dir),
             "--dangerously-skip-permissions",

@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator
 from zoneinfo import ZoneInfo
 
 from ._fs import atomic_write_json, file_lock
-from .config import ImageSettings, Settings
+from .config import ImageSettings, Settings, resolve_executable
 
 logger = logging.getLogger("gemini_offload.image_budget")
 
@@ -174,7 +174,7 @@ class ImageBudget:
 
     def read_usage(self) -> UsageSnapshot:
         """Run ``agy usage --json`` and return the configured bucket (never raises)."""
-        cmd = [self.image.agy_bin, "usage", "--json"]
+        cmd = [resolve_executable(self.image.agy_bin), "usage", "--json"]
         try:
             raw = self._usage_runner(cmd, min(60.0, self.image.timeout_sec))
         except Exception as exc:  # noqa: BLE001 - misconfigured binary must not crash the tool
@@ -409,7 +409,7 @@ class ImageBudget:
                 "today": state["day"],
                 "bucket": snapshot.as_dict(),
                 "next_checkpoint_pct": round((int(state["block_index"]) + 1) * fraction * 100, 2),
-                "agy_bin": self.image.agy_bin,
+                "agy_bin": resolve_executable(self.image.agy_bin),
                 "drafts_configured": self.image.flux_enabled,
                 "image_dir": str(self.image.image_dir),
                 "flux_model": self.image.flux_model,
