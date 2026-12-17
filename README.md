@@ -238,6 +238,34 @@ gemini-offload image resume --confirm
 
 ---
 
+## Local OpenCode Gateway (Neon Router)
+
+`gemini-offload gateway` exposes an OpenAI-compatible local endpoint that rotates multiple OpenUI (Thesys) API keys alongside the existing Gemini key pool:
+
+```bash
+gemini-offload gateway --host 127.0.0.1 --port 8787
+# check configuration without starting the server
+gemini-offload gateway --check
+```
+
+OpenUI keys use the same `~/.config/gemini-offload/.env` file (`OPENUI_API_KEY_1`, `OPENUI_API_KEY_2`, `OPENUI_API_KEY_<NAME>` or `OPENUI_API_KEYS=...`). Daily usage/cooldown state is stored separately in `~/.cache/gemini-offload/openui_state.json`, and the gateway hot-reloads `.env` changes.
+
+The router exposes **free OpenUI models only**: paid models are rejected with HTTP 400. Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (streaming and non-streaming).
+
+Register it in OpenCode using the provider id **`neon-router`** (do not use `neon`: that id collides with a `models.dev` catalog provider and leaks unrelated paid models into the picker). See [examples/opencode/opencode.provider.example.json](examples/opencode/opencode.provider.example.json):
+
+| Model ID | Backend |
+| --- | --- |
+| `neon-router/neon-orchestrator` | Neon free (`OPENUI_ROUTER_NEON_MODEL`) + internal `delegate_to_gemini` tool |
+| `neon-router/carbon-orchestrator` | Carbon free (`OPENUI_ROUTER_CARBON_MODEL`) + internal `delegate_to_gemini` tool |
+| `neon-router/hydrogen` | Gemini offload pool (strong) |
+| `neon-router/flash` | Gemini offload pool (strong) |
+| `neon-router/flash-lite` | Gemini offload pool (lite) |
+
+The orchestrator models expose an internal `delegate_to_gemini` tool that runs parallel subtasks on the Gemini key pool (`strong` or `lite` tiers) while preserving native OpenCode tool calls. An optional OpenCode plugin that keeps the gateway running is in [examples/opencode/plugins/neon-router-autostart/index.ts](examples/opencode/plugins/neon-router-autostart/index.ts).
+
+---
+
 ## Real-World Free Tier Findings Built Into gemini-offload-mcp
 
 - **Nominal vs empirical `strong` budgets:** `GEMINI_OFFLOAD_STRONG_RPD=20` and `GEMINI_OFFLOAD_LITE_RPD=500` in [config.py](src/gemini_offload/config.py) are configurable nominal per-`(key, model)` slot caps tailored to Google AI Studio Free Tier projects. Empirically, Free Tier `strong` pools often hit daily `429` caps earlier — around **~90 combined calls/day** across 2 keys (~8–12/model/key) — whereas `lite` provides **~2,000 calls/day**. gemini-offload-mcp tracks real `429` cooldowns/exhaustion automatically and supports `allow_lite_fallback`.

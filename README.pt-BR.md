@@ -200,6 +200,34 @@ Com `analyze_with_gemini=False` (ou `--no-gemini`), executa apenas a coleta Play
 
 ---
 
+## Gateway Local para OpenCode (Neon Router)
+
+`gemini-offload gateway` expõe um endpoint local compatível com OpenAI que rotaciona várias chaves OpenUI (Thesys) junto com o pool de chaves Gemini já existente:
+
+```bash
+gemini-offload gateway --host 127.0.0.1 --port 8787
+# valida a configuração sem subir o servidor
+gemini-offload gateway --check
+```
+
+As chaves OpenUI ficam no mesmo `~/.config/gemini-offload/.env` (`OPENUI_API_KEY_1`, `OPENUI_API_KEY_2`, `OPENUI_API_KEY_<NOME>` ou `OPENUI_API_KEYS=...`). O estado diário de uso/cooldown fica separado em `~/.cache/gemini-offload/openui_state.json`, e o gateway recarrega o `.env` automaticamente.
+
+O roteador expõe **somente modelos OpenUI gratuitos**: modelos pagos são rejeitados com HTTP 400. Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (streaming e não-streaming).
+
+Registre no OpenCode com o id de provider **`neon-router`** (não use `neon`: esse id colide com um provider do catálogo `models.dev` e mistura modelos pagos no seletor). Veja [examples/opencode/opencode.provider.example.json](examples/opencode/opencode.provider.example.json):
+
+| Model ID | Backend |
+| --- | --- |
+| `neon-router/neon-orchestrator` | Neon free (`OPENUI_ROUTER_NEON_MODEL`) + ferramenta interna `delegate_to_gemini` |
+| `neon-router/carbon-orchestrator` | Carbon free (`OPENUI_ROUTER_CARBON_MODEL`) + ferramenta interna `delegate_to_gemini` |
+| `neon-router/hydrogen` | Pool Gemini offload (strong) |
+| `neon-router/flash` | Pool Gemini offload (strong) |
+| `neon-router/flash-lite` | Pool Gemini offload (lite) |
+
+Os modelos orquestradores expõem a ferramenta interna `delegate_to_gemini`, que executa subtarefas em paralelo no pool de chaves Gemini (`strong` ou `lite`) preservando as tool calls nativas do OpenCode. Um plugin opcional do OpenCode para manter o gateway rodando está em [examples/opencode/plugins/neon-router-autostart/index.ts](examples/opencode/plugins/neon-router-autostart/index.ts).
+
+---
+
 ## Segurança e Privacidade
 
 Consulte [SECURITY.md](SECURITY.md) para detalhes completos sobre:

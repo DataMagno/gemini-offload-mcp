@@ -1,0 +1,34 @@
+{
+  "providers": {
+    "neon-router": {
+      "name": "Neon Router (local)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8787/v1",
+        "apiKey": "local-neon-router"
+      },
+      "models": {
+        "neon-orchestrator": {
+          "name": "Neon Orquestrador (OpenUI + Gemini offload)",
+          "limit": { "context": 1048576 }
+        },
+        "carbon-orchestrator": {
+          "name": "Carbon Orquestrador (OpenUI + Gemini offload)",
+          "limit": { "context": 1048576 }
+        },
+        "hydrogen": {
+          "name": "Hydrogen (Gemini offload strong)",
+          "limit": { "context": 1048576 }
+        },
+        "flash": {
+          "name": "Flash (Gemini offload strong)",
+          "limit": { "context": 1048576 }
+        },
+        "flash-lite": {
+          "name": "Flash Lite (Gemini offload lite)",
+          "limit": { "context": 1048576 }
+        }
+      }
+    }
+  }
+}
