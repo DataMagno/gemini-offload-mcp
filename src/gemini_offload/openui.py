@@ -1,4 +1,4 @@
-"""Multi-key OpenUI (Thesys) API client with daily rotation and cooldown state.
+"""Multi-key OpenUI (Thesys) API client with daily rotation, cooldown and quota-reset state.
 
 Used by the local OpenAI-compatible gateway so OpenCode can use Gemini Neon
 with several OpenUI keys rotating the same way gemini-offload rotates Gemini
@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, time as dt_time, timedelta
+from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping
 
@@ -124,6 +124,115 @@ def _parse_order(mapping: Mapping[str, str]) -> Literal["balanced", "newest_firs
     if raw in ("newest_first", "oldest_first", "balanced"):
         return raw  # type: ignore[return-value]
     return "balanced"
+
+
+_MONTH_NUMBERS = {
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "aug": 8,
+    "sep": 9,
+    "oct": 10,
+    "nov": 11,
+    "dec": 12,
+}
+
+
+def _extract_error_message(body: str) -> str:
+    try:
+        payload = json.loads(body)
+    except (TypeError, json.JSONDecodeError):
+        return body
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict) and isinstance(err.get("message"), str):
+            return err["message"]
+        if isinstance(payload.get("message"), str):
+            return payload["message"]
+    return body
+
+
+def _is_quota_exhausted(body: str) -> bool:
+    """Distinguish a free-quota exhaustion from a transient rate limit."""
+    try:
+        payload = json.loads(body)
+    except (TypeError, json.JSONDecodeError):
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+        err_type = str(payload["error"].get("type") or "").lower()
+        if err_type == "promotion_blocked":
+            return True
+    message = _extract_error_message(body).lower()
+    return (
+        "free-model" in message
+        or "used today's" in message
+        or "used this month's" in message
+        or "needs credits" in message
+        or "quota" in message
+    )
+
+
+def _first_of_next_month_utc(now: float) -> float:
+    dt = datetime.fromtimestamp(now, timezone.utc)
+    year = dt.year + (1 if dt.month == 12 else 0)
+    month = 1 if dt.month == 12 else dt.month + 1
+    return datetime(year, month, 1, tzinfo=timezone.utc).timestamp()
+
+
+def _quota_reset_at(body: str, now: float) -> tuple[float, str]:
+    """Return ``(reset_epoch, kind)`` for an OpenUI free-quota 429 body.
+
+    Thesys reports resets either as ``resets at HH:MM UTC`` (daily free-model
+    requests) or ``resets on Jan 1`` (monthly free-model usage). Fall back to
+    the next UTC midnight / first of next month when the wording is unknown.
+    """
+    message = _extract_error_message(body)
+    daily = re.search(r"resets?\s+at\s+(\d{1,2}):(\d{2})\s*UTC", message, re.IGNORECASE)
+    if daily:
+        hour, minute = int(daily.group(1)), int(daily.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            current = datetime.fromtimestamp(now, timezone.utc)
+            target = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if target.timestamp() <= now:
+                target += timedelta(days=1)
+            return target.timestamp(), "daily"
+
+    monthly = re.search(
+        r"resets?\s+on\s+([A-Za-z]+)\s+(\d{1,2})(?:,?\s*(\d{4}))?", message, re.IGNORECASE
+    )
+    if monthly:
+        month_num = _MONTH_NUMBERS.get(monthly.group(1)[:3].lower())
+        day = int(monthly.group(2))
+        if month_num:
+            current = datetime.fromtimestamp(now, timezone.utc)
+            if monthly.group(3):
+                year = int(monthly.group(3))
+            else:
+                year = current.year
+            try:
+                target = datetime(year, month_num, day, tzinfo=timezone.utc)
+            except ValueError:
+                target = None
+            if target is not None:
+                if target.timestamp() <= now and not monthly.group(3):
+                    try:
+                        target = datetime(year + 1, month_num, day, tzinfo=timezone.utc)
+                    except ValueError:
+                        target = None
+            if target is not None and target.timestamp() > now:
+                return target.timestamp(), "monthly"
+
+    low = message.lower()
+    if "month" in low or "monthly" in low:
+        return _first_of_next_month_utc(now), "monthly"
+    # Daily reset (or promotion_blocked fallback): next UTC midnight.
+    current = datetime.fromtimestamp(now, timezone.utc)
+    next_day = current.date() + timedelta(days=1)
+    return datetime.combine(next_day, dt_time.min, tzinfo=timezone.utc).timestamp(), "daily"
 
 
 def _collect_key_entries(mapping: Mapping[str, str | None]) -> list[tuple[str, str, str]]:
@@ -330,6 +439,9 @@ class OpenUIRouter:
                     "errors_today": 0,
                     "cooldown_until": 0.0,
                     "disabled_until": 0.0,
+                    "quota_until": 0.0,
+                    "quota_kind": "",
+                    "quota_reason": "",
                     "last_used_ts": 0.0,
                 }
                 keys_state[key.key_hash] = rec
@@ -340,6 +452,9 @@ class OpenUIRouter:
                 rec.setdefault("errors_today", 0)
                 rec.setdefault("cooldown_until", 0.0)
                 rec.setdefault("disabled_until", 0.0)
+                rec.setdefault("quota_until", 0.0)
+                rec.setdefault("quota_kind", "")
+                rec.setdefault("quota_reason", "")
                 rec.setdefault("last_used_ts", 0.0)
                 rec.setdefault("added_seq", next_seq)
                 if rec["added_seq"] == next_seq:
@@ -372,6 +487,8 @@ class OpenUIRouter:
             if float(rec.get("disabled_until", 0.0) or 0.0) > now:
                 continue
             if float(rec.get("cooldown_until", 0.0) or 0.0) > now:
+                continue
+            if float(rec.get("quota_until", 0.0) or 0.0) > now:
                 continue
             candidates.append((key, rec))
         if not candidates:
@@ -407,12 +524,19 @@ class OpenUIRouter:
         waits: list[float] = []
         for key in self.settings.keys:
             rec = state.get("keys", {}).get(key.key_hash) or {}
-            if float(rec.get("disabled_until", 0.0) or 0.0) > now:
-                waits.append(float(rec["disabled_until"]) - now)
-            elif float(rec.get("cooldown_until", 0.0) or 0.0) > now:
-                waits.append(float(rec["cooldown_until"]) - now)
-        suffix = f" earliest retry in {min(waits):.0f}s" if waits else ""
-        return f"All {len(self.settings.keys)} OpenUI key(s) are cooling down or disabled.{suffix}"
+            key_waits = [
+                float(rec.get(field, 0.0) or 0.0) - now
+                for field in ("disabled_until", "cooldown_until", "quota_until")
+                if float(rec.get(field, 0.0) or 0.0) > now
+            ]
+            if key_waits:
+                waits.append(min(key_waits))
+        suffix = ""
+        if waits:
+            soonest = now + min(waits)
+            reset_iso = datetime.fromtimestamp(soonest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            suffix = f" earliest retry in {min(waits):.0f}s (at {reset_iso})"
+        return f"All {len(self.settings.keys)} OpenUI key(s) are cooling down, disabled or out of quota.{suffix}"
 
     def record_success(self, key: OpenUIKey) -> None:
         # Selection already incremented used_today; nothing else to persist.
@@ -428,6 +552,30 @@ class OpenUIRouter:
                 rec["errors_today"] = int(rec.get("errors_today", 0)) + 1
                 rec["cooldown_until"] = max(float(rec.get("cooldown_until", 0.0) or 0.0), now + wait)
         logger.warning("OpenUI key %s rate-limited; cooldown %.0fs.", key.key_id, wait)
+
+    def record_quota_exhausted(
+        self,
+        key: OpenUIKey,
+        reset_at: float,
+        kind: str = "daily",
+        detail: str = "",
+    ) -> None:
+        now = self._now()
+        until = max(float(reset_at), now + 1.0)
+        with self._locked(now) as state:
+            rec = state.get("keys", {}).get(key.key_hash)
+            if isinstance(rec, dict):
+                rec["errors_today"] = int(rec.get("errors_today", 0)) + 1
+                rec["quota_until"] = max(float(rec.get("quota_until", 0.0) or 0.0), until)
+                rec["quota_kind"] = kind
+                rec["quota_reason"] = detail[:240]
+        reset_iso = datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        logger.warning(
+            "OpenUI key %s free quota exhausted (%s); disabled until %s.",
+            key.key_id,
+            kind,
+            reset_iso,
+        )
 
     def record_invalid_key(self, key: OpenUIKey, reason: str = "") -> None:
         now = self._now()
@@ -456,6 +604,12 @@ class OpenUIRouter:
                 rec = state.get("keys", {}).get(key.key_hash) or {}
                 cooldown_left = max(0.0, float(rec.get("cooldown_until", 0.0) or 0.0) - now)
                 disabled_left = max(0.0, float(rec.get("disabled_until", 0.0) or 0.0) - now)
+                quota_left = max(0.0, float(rec.get("quota_until", 0.0) or 0.0) - now)
+                quota_iso = (
+                    datetime.fromtimestamp(now + quota_left, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if quota_left > 0
+                    else None
+                )
                 items.append(
                     {
                         "key_id": key.key_id,
@@ -465,7 +619,10 @@ class OpenUIRouter:
                         "errors_today": int(rec.get("errors_today", 0)),
                         "cooldown_left_sec": round(cooldown_left, 1),
                         "disabled": disabled_left > 0,
-                        "available": disabled_left <= 0 and cooldown_left <= 0,
+                        "quota_left_sec": round(quota_left, 1),
+                        "quota_kind": (rec.get("quota_kind") or None) if quota_left > 0 else None,
+                        "quota_reset_at": quota_iso,
+                        "available": disabled_left <= 0 and cooldown_left <= 0 and quota_left <= 0,
                     }
                 )
             return {
@@ -557,6 +714,17 @@ class OpenUIRouter:
 
                 if status == 429:
                     retry_after = self._retry_after(exc)
+                    if _is_quota_exhausted(body):
+                        reset_at, kind = _quota_reset_at(body, self._now())
+                        self.record_quota_exhausted(key, reset_at, kind, detail)
+                        reset_iso = datetime.fromtimestamp(reset_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        last_error = OpenUIError(
+                            f"OpenUI free quota exhausted on {key.key_id} until {reset_iso} "
+                            f"({kind}, HTTP 429): {detail}",
+                            status,
+                            body,
+                        )
+                        continue
                     self.record_rate_limit(key, retry_after)
                     last_error = OpenUIError(f"OpenUI rate limit/credits on {key.key_id} (HTTP 429): {detail}", status, body)
                     continue

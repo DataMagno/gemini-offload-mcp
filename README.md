@@ -248,7 +248,7 @@ gemini-offload gateway --host 127.0.0.1 --port 8787
 gemini-offload gateway --check
 ```
 
-OpenUI keys use the same `~/.config/gemini-offload/.env` file (`OPENUI_API_KEY_1`, `OPENUI_API_KEY_2`, `OPENUI_API_KEY_<NAME>` or `OPENUI_API_KEYS=...`). Daily usage/cooldown state is stored separately in `~/.cache/gemini-offload/openui_state.json`, and the gateway hot-reloads `.env` changes.
+OpenUI keys use the same `~/.config/gemini-offload/.env` file (`OPENUI_API_KEY_1`, `OPENUI_API_KEY_2`, `OPENUI_API_KEY_<NAME>` or `OPENUI_API_KEYS=...`). Daily usage/cooldown state is stored separately in `~/.cache/gemini-offload/openui_state.json`, and the gateway hot-reloads `.env` changes. Free-quota `429` responses (`promotion_blocked`: daily free-model requests or monthly free-model usage) disable only that key until its reported reset (`00:00 UTC` or the monthly reset date), instead of retrying every 60 s; `/health` exposes each key's `quota_left_sec` and `quota_reset_at`.
 
 The router exposes **free OpenUI models only**: paid models are rejected with HTTP 400. Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (streaming and non-streaming).
 

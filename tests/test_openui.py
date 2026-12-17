@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import io
+import json
 import urllib.error
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,6 +15,8 @@ from gemini_offload.openui import (
     OpenUIError,
     OpenUIQuotaError,
     OpenUIRouter,
+    _is_quota_exhausted,
+    _quota_reset_at,
     load_openui_settings,
 )
 
@@ -231,6 +234,146 @@ def test_router_returns_400_without_rotating(monkeypatch, tmp_path: Path) -> Non
         router.chat_completions({"model": "m", "messages": []})
     assert excinfo.value.status == 400
     assert len(attempted) == 1
+
+
+def test_router_disables_daily_quota_key_until_utc_reset(monkeypatch, tmp_path: Path) -> None:
+    _clean_openui_env(monkeypatch, tmp_path)
+    env = _write_env(tmp_path, ["OPENUI_API_KEY_1=sk-th-key-1-aaaa", "OPENUI_API_KEY_2=sk-th-key-2-bbbb"])
+    settings = load_openui_settings(env_file=env, cache_dir=tmp_path / "cache")
+    clock = FakeClock(datetime(2026, 12, 17, 14, 0, tzinfo=timezone.utc))
+    router = OpenUIRouter(settings, now_fn=clock.ts)
+    reset = datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
+
+    attempted: list[str] = []
+
+    def fake_open_request(key, payload, stream):
+        attempted.append(key.key_id)
+        if key.key_id == "key2" and clock.current < reset:
+            raise _http_error(
+                429,
+                json.dumps(
+                    {
+                        "error": {
+                            "message": (
+                                "You've used today's free-model requests. They reset at 00:00 UTC "
+                                "(in 10h 0m); see console.thesys.dev/limits."
+                            ),
+                            "type": "promotion_blocked",
+                            "param": None,
+                        }
+                    }
+                ),
+            )
+        return FakeResponse()
+
+    monkeypatch.setattr(router, "_open_request", fake_open_request)
+
+    _, key = router.chat_completions({"model": "m", "messages": []})
+    assert key.key_id == "key1"
+    assert attempted == ["key2", "key1"]
+
+    status = router.status()
+    by_id = {item["key_id"]: item for item in status["keys"]}
+    assert by_id["key2"]["disabled"] is False
+    assert by_id["key2"]["quota_kind"] == "daily"
+    assert by_id["key2"]["quota_left_sec"] == 36000.0
+    assert by_id["key2"]["quota_reset_at"] == "2026-12-18T00:00:00Z"
+    assert by_id["key2"]["available"] is False
+
+    attempted.clear()
+    _, key = router.chat_completions({"model": "m", "messages": []})
+    assert key.key_id == "key1"
+    assert attempted == ["key1"]
+
+    clock.current = reset + timedelta(seconds=1)
+    attempted.clear()
+    _, key = router.chat_completions({"model": "m", "messages": []})
+    assert key.key_id == "key2"
+    assert attempted == ["key2"]
+
+
+def test_router_monthly_quota_stays_disabled_across_pacific_day_rollover(monkeypatch, tmp_path: Path) -> None:
+    _clean_openui_env(monkeypatch, tmp_path)
+    env = _write_env(tmp_path, ["OPENUI_API_KEY_1=sk-th-key-1-aaaa", "OPENUI_API_KEY_2=sk-th-key-2-bbbb"])
+    settings = load_openui_settings(env_file=env, cache_dir=tmp_path / "cache")
+    clock = FakeClock(datetime(2026, 12, 17, 14, 0, tzinfo=timezone.utc))
+    router = OpenUIRouter(settings, now_fn=clock.ts)
+
+    def fake_open_request(key, payload, stream):
+        if key.key_id == "key2":
+            raise _http_error(
+                429,
+                json.dumps(
+                    {
+                        "error": {
+                            "message": (
+                                "You've used this month's free-model usage. It resets on Jan 1; "
+                                "see console.thesys.dev/limits."
+                            ),
+                            "type": "promotion_blocked",
+                            "param": None,
+                        }
+                    }
+                ),
+            )
+        return FakeResponse()
+
+    monkeypatch.setattr(router, "_open_request", fake_open_request)
+
+    _, key = router.chat_completions({"model": "m", "messages": []})
+    assert key.key_id == "key1"
+    first_status = router.status()
+    by_id = {item["key_id"]: item for item in first_status["keys"]}
+    assert by_id["key2"]["quota_kind"] == "monthly"
+    assert by_id["key2"]["quota_reset_at"] == "2027-01-01T00:00:00Z"
+    assert by_id["key2"]["available"] is False
+
+    clock.advance(24 * 3600)
+    second_status = router.status()
+    assert second_status["date_pt"] != first_status["date_pt"]
+    by_id = {item["key_id"]: item for item in second_status["keys"]}
+    assert by_id["key2"]["quota_left_sec"] > 0
+    assert by_id["key2"]["available"] is False
+
+    attempted: list[str] = []
+
+    def only_key1(key, payload, stream):
+        attempted.append(key.key_id)
+        return FakeResponse()
+
+    monkeypatch.setattr(router, "_open_request", only_key1)
+    _, key = router.chat_completions({"model": "m", "messages": []})
+    assert key.key_id == "key1"
+    assert attempted == ["key1"]
+
+
+def test_quota_reset_parser_handles_daily_monthly_and_fallbacks() -> None:
+    now = datetime(2026, 12, 17, 14, 0, tzinfo=timezone.utc).timestamp()
+
+    daily_body = json.dumps(
+        {"error": {"type": "promotion_blocked", "message": "You've used today's free-model requests. They reset at 00:00 UTC (in 9h 48m)."}}
+    )
+    assert _is_quota_exhausted(daily_body) is True
+    reset_at, kind = _quota_reset_at(daily_body, now)
+    assert kind == "daily"
+    assert reset_at == datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc).timestamp()
+
+    monthly_body = json.dumps(
+        {"error": {"type": "promotion_blocked", "message": "You've used this month's free-model usage. It resets on Jan 1."}}
+    )
+    reset_at, kind = _quota_reset_at(monthly_body, now)
+    assert kind == "monthly"
+    assert reset_at == datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+
+    fallback_daily, kind = _quota_reset_at(json.dumps({"error": {"message": "free-model quota reached"}}), now)
+    assert kind == "daily"
+    assert fallback_daily == datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc).timestamp()
+
+    fallback_monthly, kind = _quota_reset_at(json.dumps({"error": {"message": "monthly free-model quota reached"}}), now)
+    assert kind == "monthly"
+    assert fallback_monthly == datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+
+    assert _is_quota_exhausted(json.dumps({"error": {"message": "rate limited, slow down"}})) is False
 
 
 def test_hot_reload_picks_up_new_key_from_env_file(monkeypatch, tmp_path: Path) -> None:

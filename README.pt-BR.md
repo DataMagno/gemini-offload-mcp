@@ -210,7 +210,7 @@ gemini-offload gateway --host 127.0.0.1 --port 8787
 gemini-offload gateway --check
 ```
 
-As chaves OpenUI ficam no mesmo `~/.config/gemini-offload/.env` (`OPENUI_API_KEY_1`, `OPENUI_API_KEY_2`, `OPENUI_API_KEY_<NOME>` ou `OPENUI_API_KEYS=...`). O estado diário de uso/cooldown fica separado em `~/.cache/gemini-offload/openui_state.json`, e o gateway recarrega o `.env` automaticamente.
+As chaves OpenUI ficam no mesmo `~/.config/gemini-offload/.env` (`OPENUI_API_KEY_1`, `OPENUI_API_KEY_2`, `OPENUI_API_KEY_<NOME>` ou `OPENUI_API_KEYS=...`). O estado diário de uso/cooldown fica separado em `~/.cache/gemini-offload/openui_state.json`, e o gateway recarrega o `.env` automaticamente. Respostas `429` de cota gratuita esgotada (`promotion_blocked`: limites diário de requisições ou mensal de uso free-model) desabilitam apenas aquela chave até o reset informado (`00:00 UTC` ou a data mensal), em vez de tentar de novo a cada 60 s; o `/health` expõe `quota_left_sec` e `quota_reset_at` por chave.
 
 O roteador expõe **somente modelos OpenUI gratuitos**: modelos pagos são rejeitados com HTTP 400. Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (streaming e não-streaming).
 

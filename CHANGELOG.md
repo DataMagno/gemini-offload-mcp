@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unlimited `.env` key discovery (`GEMINI_API_KEY`, `GEMINI_API_KEY_1..N`, `GEMINI_API_KEY_<NAME>`, and `GEMINI_API_KEYS` / `GEMINI_OFFLOAD_API_KEYS`) preserving `.env` declaration order.
 - Live zero-restart `.env` hot-reload reconciliation for key additions, secret replacements, and removals, plus hash-based quota migration (`key_hash` and persistent `key_registry`).
 - Newest-first rotation priority (`GEMINI_OFFLOAD_KEY_ORDER=newest_first` by default, or `oldest_first`), RPM burst spill-over protection, dynamic newest-first batch worker ranking, and N-key scaled `free_tier_guidance`.
+- **OpenUI quota-aware cooldowns**: free-quota exhaustion (`promotion_blocked`) on OpenUI keys is tracked per key until the provider's reported reset (daily `00:00 UTC` or monthly date) instead of the 60-second rate-limit cooldown, surviving Pacific day rollovers and surfacing `quota_left_sec`/`quota_reset_at` in gateway status.
 - Community standards documentation (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, GitHub issue templates, and pull request template).
 
 ## [0.1.0] - 2026-12-07
