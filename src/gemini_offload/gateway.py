@@ -54,7 +54,10 @@ MAX_DELEGATE_TASKS = 16
 MAX_DELEGATE_TEXT_CHARS = 24000
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
-ORCHESTRATOR_ALIASES = frozenset({"neon-orchestrator", "orchestrator"})
+ORCHESTRATOR_ALIASES = frozenset(
+    {"neon-orchestrator", "orchestrator", "carbon-orchestrator", "orchestrator-carbon"}
+)
+CARBON_ORCHESTRATOR_ALIASES = frozenset({"carbon-orchestrator", "orchestrator-carbon"})
 NEON_ALIASES = frozenset({"neon", "gemini-4-neon", "gemini-neon"})
 
 
@@ -72,7 +75,7 @@ GEMINI_ALIASES: dict[str, tuple[str, str | None]] = {
 
 PROVIDER_MODELS: tuple[dict[str, Any], ...] = (
     {"id": "neon-orchestrator", "name": "Neon Orchestrator (OpenUI + Gemini offload)"},
-    {"id": "neon", "name": "Neon (OpenUI rotating keys)"},
+    {"id": "carbon-orchestrator", "name": "Carbon Orchestrator (OpenUI + Gemini offload)"},
     {"id": "hydrogen", "name": "Hydrogen (Gemini offload strong)"},
     {"id": "flash", "name": "Flash (Gemini offload strong)"},
     {"id": "flash-lite", "name": "Flash Lite (Gemini offload lite)"},
@@ -137,10 +140,11 @@ class GatewayState:
         openui_router = OpenUIRouter(openui_settings)
         sig = _env_signature(self._watch_path() or gemini_settings.env_file_path)
         logger.info(
-            "Gateway runtime ready: %d OpenUI key(s), %d Gemini key(s), neon_model=%s, env=%s",
+            "Gateway runtime ready: %d OpenUI key(s), %d Gemini key(s), neon_model=%s, carbon_model=%s, env=%s",
             len(openui_settings.keys),
             len(gemini_settings.keys),
             openui_settings.neon_model,
+            openui_settings.carbon_model,
             gemini_settings.env_file_path,
         )
         return Runtime(
@@ -335,12 +339,18 @@ def orchestrate_chat(
     pool: GeminiAgentPool,
     *,
     max_rounds: int = DEFAULT_MAX_ORCHESTRATOR_ROUNDS,
+    base_model: str | None = None,
 ) -> dict[str, Any]:
-    """Run the Neon orchestrator loop and return a final OpenAI chat.completion payload."""
+    """Run an orchestrator loop (Neon or Carbon) and return an OpenAI completion payload."""
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
         raise ValueError("'messages' must be a non-empty array.")
     alias = str(body.get("model") or "neon-orchestrator")
+    orchestrator_model = base_model or openui_settings.neon_model
+    if not _is_free_openui_model(orchestrator_model):
+        raise ValueError(
+            f"Paid OpenUI model is disabled in Neon Router: {orchestrator_model!r}. Use a *-free model."
+        )
 
     client_tools = body.get("tools") if isinstance(body.get("tools"), list) else []
     tools: list[Any] = [
@@ -354,7 +364,7 @@ def orchestrate_chat(
     base_payload = copy.deepcopy(body)
     base_payload.pop("stream", None)
     base_payload.pop("stream_options", None)
-    base_payload["model"] = openui_settings.neon_model
+    base_payload["model"] = orchestrator_model
     base_payload["stream"] = False
     base_payload["tools"] = tools
     if "tool_choice" in base_payload and base_payload["tool_choice"] == "none":
@@ -815,7 +825,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         runtime = self.server.state.get()
         model = str(body.get("model") or "").strip()
         low = model.lower()
-        if low.startswith("neon/"):
+        if low.startswith(("neon-router/", "neon/")):
             alias = model.split("/", 1)[1]
             low = alias.lower()
         else:
@@ -825,11 +835,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if low in ORCHESTRATOR_ALIASES:
             payload_body = dict(body)
             payload_body["model"] = alias or "neon-orchestrator"
+            base_model = (
+                runtime.openui_settings.carbon_model
+                if low in CARBON_ORCHESTRATOR_ALIASES
+                else runtime.openui_settings.neon_model
+            )
             data = orchestrate_chat(
                 payload_body,
                 runtime.openui_router,
                 runtime.openui_settings,
                 runtime.pool,
+                base_model=base_model,
             )
             self._send_completion(data, stream=stream)
             return

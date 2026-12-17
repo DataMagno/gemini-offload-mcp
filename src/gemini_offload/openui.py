@@ -39,6 +39,7 @@ except Exception:  # pragma: no cover
 DEFAULT_BASE_URL = "https://api.thesys.dev/v1"
 DEFAULT_ROUTER_UA = "opencode"  # Thesys WAF rejects versioned opencode/latest/X/cli UAs with 403
 DEFAULT_NEON_MODEL = "google/gemini-4-neon-free"
+DEFAULT_CARBON_MODEL = "google/gemini-4-carbon-free"
 
 _PLACEHOLDER_PREFIXES = ("your_", "insert_", "put_", "changeme", "placeholder", "<")
 _EXCLUDED_KEY_SUFFIXES = frozenset(
@@ -98,6 +99,7 @@ class OpenUISettings:
     cooldown_sec: float = 60.0
     request_timeout_sec: float = 300.0
     neon_model: str = DEFAULT_NEON_MODEL
+    carbon_model: str = DEFAULT_CARBON_MODEL
     state_path: Path = field(init=False)
     lock_path: Path = field(init=False)
 
@@ -221,6 +223,9 @@ def load_openui_settings(
     neon_model = (
         merged.get("OPENUI_ROUTER_NEON_MODEL", "").strip() or DEFAULT_NEON_MODEL  # type: ignore[union-attr]
     )
+    carbon_model = (
+        merged.get("OPENUI_ROUTER_CARBON_MODEL", "").strip() or DEFAULT_CARBON_MODEL  # type: ignore[union-attr]
+    )
 
     return OpenUISettings(
         keys=keys,
@@ -231,6 +236,7 @@ def load_openui_settings(
         cooldown_sec=_parse_float(merged, "OPENUI_ROUTER_COOLDOWN_SEC", 60.0, minimum=1.0),  # type: ignore[arg-type]
         request_timeout_sec=_parse_float(merged, "OPENUI_ROUTER_TIMEOUT_SEC", 300.0, minimum=5.0),  # type: ignore[arg-type]
         neon_model=neon_model,
+        carbon_model=carbon_model,
     )
 
 
@@ -467,6 +473,7 @@ class OpenUIRouter:
                 "key_order": self.settings.key_order,
                 "date_pt": state.get("date_pt"),
                 "neon_model": self.settings.neon_model,
+                "carbon_model": self.settings.carbon_model,
                 "keys": items,
             }
 

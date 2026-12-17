@@ -193,6 +193,22 @@ def test_orchestrator_returns_native_client_tool_calls_without_delegating(tmp_pa
     assert result["model"] == "neon-orchestrator"
 
 
+def test_carbon_orchestrator_uses_carbon_model_and_returns_alias(tmp_path: Path) -> None:
+    router = FakeRouter([_final_completion("carbon done")])
+    pool = FakePool()
+    settings = _openui_settings(tmp_path)
+    result = orchestrate_chat(
+        {"model": "carbon-orchestrator", "messages": [{"role": "user", "content": "hi"}]},
+        router,  # type: ignore[arg-type]
+        settings,
+        pool,  # type: ignore[arg-type]
+        base_model=settings.carbon_model,
+    )
+    assert router.payloads[0]["model"] == "google/gemini-4-carbon-free"
+    assert result["choices"][0]["message"]["content"] == "carbon done"
+    assert result["model"] == "carbon-orchestrator"
+
+
 def test_delegate_tool_reports_worker_errors_without_crashing() -> None:
     pool = FakePool(fail_on="explode")
     payload = json.loads(
@@ -322,7 +338,7 @@ def test_http_endpoints_health_models_and_orchestrator(tmp_path: Path) -> None:
 
         with urllib.request.urlopen(base + "/v1/models", timeout=5) as resp:
             models = json.loads(resp.read())["data"]
-        assert [m["id"] for m in models][:2] == ["neon-orchestrator", "neon"]
+        assert [m["id"] for m in models][:3] == ["neon-orchestrator", "carbon-orchestrator", "hydrogen"]
 
         with _post(
             base + "/v1/chat/completions",
