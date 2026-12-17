@@ -214,6 +214,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_img_resume = img_sub.add_parser("resume", help="Release the next 5%% block after explicit approval.")
     p_img_resume.add_argument("--confirm", action="store_true")
 
+    p_gw = sub.add_parser(
+        "gateway",
+        help="Run the local OpenAI-compatible gateway for OpenCode (OpenUI Neon rotation + Gemini offload).",
+    )
+    p_gw.add_argument("--host", default="127.0.0.1")
+    p_gw.add_argument("--port", type=int, default=8787)
+    p_gw.add_argument("--check", action="store_true", help="Print OpenUI/Gemini configuration summary and exit.")
+    p_gw.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env file")
+
     return parser
 
 
@@ -254,6 +263,16 @@ def _run_image_command(args: argparse.Namespace, pool: GeminiAgentPool) -> int:
 def main(argv: Sequence[str] | None = None, pool: GeminiAgentPool | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "gateway":
+        from .gateway import main as gateway_main
+
+        gw_argv = ["--host", args.host, "--port", str(args.port)]
+        if getattr(args, "env_file", None):
+            gw_argv += ["--env-file", args.env_file]
+        if args.check:
+            gw_argv.append("--check")
+        return gateway_main(gw_argv)
 
     if pool is None:
         settings = Settings.from_env(env_file=args.env_file)
