@@ -349,11 +349,11 @@ def test_review_artifact_and_cli_subcommands(test_settings, tmp_path: Path, caps
     assert cli.main(["quota"], pool=pool) == 0
     q_compact = json.loads(capsys.readouterr().out)
     assert "slots" not in q_compact
-    assert q_compact["slots_count"] == 10
+    assert q_compact["slots_count"] == 12
 
     assert cli.main(["quota", "--slots"], pool=pool) == 0
     q_full = json.loads(capsys.readouterr().out)
-    assert len(q_full["slots"]) == 10
+    assert len(q_full["slots"]) == 12
 
     schema_file = tmp_path / "schema.json"
     schema_file.write_text('{"type": "object", "properties": {"status": {"type": "string", "minLength": 2}}}', encoding="utf-8")

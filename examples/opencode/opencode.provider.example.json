@@ -20,6 +20,10 @@
           "name": "Hydrogen (Gemini offload strong)",
           "limit": { "context": 1048576 }
         },
+        "helium": {
+          "name": "Helium (Gemini offload strong)",
+          "limit": { "context": 1048576 }
+        },
         "flash": {
           "name": "Flash (Gemini offload strong)",
           "limit": { "context": 1048576 }

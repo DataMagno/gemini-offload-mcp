@@ -12,7 +12,7 @@ from typing import Literal, Sequence
 
 from dotenv import dotenv_values
 
-DEFAULT_STRONG_MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
+DEFAULT_STRONG_MODELS = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
 DEFAULT_LITE_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 _PLACEHOLDER_PREFIXES = (

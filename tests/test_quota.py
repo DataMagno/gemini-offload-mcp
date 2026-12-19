@@ -56,8 +56,8 @@ def test_quota_tracks_across_strong_models(test_settings) -> None:
 
     status = qm.get_status()
     assert status["strong"]["used"] == 100
-    assert status["strong"]["limit"] == 120
-    assert status["strong"]["remaining"] == 20
+    assert status["strong"]["limit"] == 160
+    assert status["strong"]["remaining"] == 60
     for slot in status["slots"]:
         if slot["tier"] == "strong":
             assert slot["used"] <= 20
@@ -77,7 +77,7 @@ def test_quota_reset_on_pacific_midnight(test_settings) -> None:
     status_after = qm.get_status()
     assert status_after["date_pt"] == "2026-12-07"
     assert status_after["strong"]["used"] == 0
-    assert status_after["strong"]["remaining"] == 120
+    assert status_after["strong"]["remaining"] == 160
 
 
 def test_quota_cooldown_and_exclude_relaxation(test_settings) -> None:
@@ -85,6 +85,7 @@ def test_quota_cooldown_and_exclude_relaxation(test_settings) -> None:
     qm = QuotaManager(test_settings, now_fn=clock.now, sleep_fn=lambda _: None)
 
     for k in ("key1", "key2"):
+        qm.record_rate_limit(k, "gemini-helium", is_daily=True)
         qm.record_rate_limit(k, "gemini-3.8-flash", is_daily=True)
         qm.record_rate_limit(k, "gemini-3.6-flash", is_daily=True)
 

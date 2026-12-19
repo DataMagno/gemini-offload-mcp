@@ -66,6 +66,7 @@ def _is_free_openui_model(model: str) -> bool:
     return model.strip().lower().endswith("-free")
 
 GEMINI_ALIASES: dict[str, tuple[str, str | None]] = {
+    "helium": ("strong", "gemini-helium"),
     "hydrogen": ("strong", "gemini-4-hydrogen"),
     "flash": ("strong", "gemini-3.6-flash"),
     "flash-lite": ("lite", "gemini-3.5-flash-lite"),
@@ -77,6 +78,7 @@ PROVIDER_MODELS: tuple[dict[str, Any], ...] = (
     {"id": "neon-orchestrator", "name": "Neon Orchestrator (OpenUI + Gemini offload)"},
     {"id": "carbon-orchestrator", "name": "Carbon Orchestrator (OpenUI + Gemini offload)"},
     {"id": "hydrogen", "name": "Hydrogen (Gemini offload strong)"},
+    {"id": "helium", "name": "Helium (Gemini offload strong)"},
     {"id": "flash", "name": "Flash (Gemini offload strong)"},
     {"id": "flash-lite", "name": "Flash Lite (Gemini offload lite)"},
 )
